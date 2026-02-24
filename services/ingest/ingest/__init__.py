@@ -1,0 +1,1 @@
+"""Beancount companion ingest package."""

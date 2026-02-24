@@ -1,0 +1,153 @@
+import { DashboardTheme } from "./types";
+
+const spacing = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 20,
+  xxl: 24,
+};
+
+const radius = {
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 20,
+};
+
+const typography = {
+  displaySize: 34,
+  titleSize: 24,
+  headingSize: 18,
+  bodySize: 15,
+  captionSize: 12,
+  familyDisplay: "Merriweather_700Bold",
+  familyHeading: "Merriweather_700Bold",
+  familyBody: "SourceSans3_400Regular",
+  familyMono: "SourceSans3_600SemiBold",
+};
+
+export const lightTheme: DashboardTheme = {
+  mode: "light",
+  spacing,
+  radius,
+  typography,
+  colors: {
+    background: "#f6f1e6",
+    backgroundAccent: "#ebe2cf",
+    surface: "#fffdf8",
+    surfaceElevated: "#ffffff",
+    textPrimary: "#1e2b24",
+    textSecondary: "#43564c",
+    textMuted: "#687870",
+    border: "#dccfb3",
+    accentPrimary: "#1d5e4f",
+    accentSecondary: "#315f7f",
+    success: "#256d45",
+    warning: "#946534",
+    danger: "#8a3f36",
+    chartGrid: "#d9cdb5",
+    tooltipBg: "#203027",
+    tooltipText: "#f7f4ec",
+    chipActiveBg: "#1d5e4f",
+    chipActiveText: "#f6f1e6",
+    chipIdleBg: "#ece3d0",
+    chipIdleText: "#2a3b33",
+  },
+  elevation: {
+    card: {
+      shadowColor: "#2a2215",
+      shadowOpacity: 0.1,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 2,
+    },
+    raised: {
+      shadowColor: "#2a2215",
+      shadowOpacity: 0.18,
+      shadowRadius: 16,
+      shadowOffset: { width: 0, height: 9 },
+      elevation: 4,
+    },
+  },
+  chart: {
+    surface: "#f7f2e6",
+    emptyText: "#6f6a60",
+    axis: "#cdbf9f",
+    tooltipBg: "#203027",
+    tooltipText: "#f7f4ec",
+    defaultPieColors: ["#2c6f61", "#3b6f8f", "#915d36", "#7b4553", "#607239", "#4d5f86"],
+  },
+  semantic: {
+    income: "#2d7a5f",
+    expenses: "#a15a34",
+    savings: "#356b8a",
+    forecasting: "#3d5d56",
+  },
+};
+
+export const darkTheme: DashboardTheme = {
+  mode: "dark",
+  spacing,
+  radius,
+  typography: {
+    ...typography,
+    familyDisplay: "Merriweather_700Bold",
+    familyHeading: "Merriweather_700Bold",
+    familyBody: "SourceSans3_400Regular",
+    familyMono: "SourceSans3_600SemiBold",
+  },
+  colors: {
+    background: "#141b18",
+    backgroundAccent: "#1c2521",
+    surface: "#1a2420",
+    surfaceElevated: "#212f29",
+    textPrimary: "#ecf3ef",
+    textSecondary: "#baccc2",
+    textMuted: "#90a59a",
+    border: "#3a4d45",
+    accentPrimary: "#6db8a2",
+    accentSecondary: "#7bb0d5",
+    success: "#74c794",
+    warning: "#d4a968",
+    danger: "#d88880",
+    chartGrid: "#33453d",
+    tooltipBg: "#f3efe5",
+    tooltipText: "#23312a",
+    chipActiveBg: "#6db8a2",
+    chipActiveText: "#122018",
+    chipIdleBg: "#2a3a33",
+    chipIdleText: "#d9e7df",
+  },
+  elevation: {
+    card: {
+      shadowColor: "#000000",
+      shadowOpacity: 0.25,
+      shadowRadius: 14,
+      shadowOffset: { width: 0, height: 7 },
+      elevation: 3,
+    },
+    raised: {
+      shadowColor: "#000000",
+      shadowOpacity: 0.32,
+      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 10 },
+      elevation: 5,
+    },
+  },
+  chart: {
+    surface: "#1d2a24",
+    emptyText: "#90a59a",
+    axis: "#3b4c43",
+    tooltipBg: "#f3efe5",
+    tooltipText: "#23312a",
+    defaultPieColors: ["#62b39d", "#7caed3", "#d19062", "#c27b8e", "#9fb96c", "#8ea5d0"],
+  },
+  semantic: {
+    income: "#62b39d",
+    expenses: "#d19062",
+    savings: "#7caed3",
+    forecasting: "#95b7ad",
+  },
+};

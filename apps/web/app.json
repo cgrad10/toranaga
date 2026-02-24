@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Beancount Companion Web",
+    "slug": "beancount-companion-web",
+    "version": "0.1.0",
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

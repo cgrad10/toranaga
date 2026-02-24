@@ -1,0 +1,11 @@
+{
+  "months_ahead": 12,
+  "starting_cash_cad": 0.0,
+  "starting_cash_accounts_regex": "^Assets:",
+  "monthly_income_cad": 0.0,
+  "monthly_expenses_cad": 0.0,
+  "monthly_investing_cad": 0.0,
+  "annual_income_growth_pct": 2.0,
+  "annual_expense_growth_pct": 2.0,
+  "use_budget_total_for_expenses": true
+}

@@ -1,0 +1,1 @@
+"""Beancount companion API package."""

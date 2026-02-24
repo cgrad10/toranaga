@@ -1,0 +1,23 @@
+{
+  "name": "@beancount/mobile",
+  "private": true,
+  "version": "0.1.0",
+  "main": "index.js",
+  "scripts": {
+    "dev": "expo start",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "echo 'no lint configured'"
+  },
+  "dependencies": {
+    "@beancount/ui": "0.1.0",
+    "@expo-google-fonts/merriweather": "latest",
+    "@expo-google-fonts/source-sans-3": "latest",
+    "expo": "^52.0.0",
+    "expo-font": "~13.0.1",
+    "react": "^18.3.1",
+    "react-native": "^0.76.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}

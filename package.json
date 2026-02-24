@@ -1,0 +1,30 @@
+{
+  "name": "beancount-companion",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "setup": "./scripts/bootstrap.sh",
+    "run": "./scripts/run_all.sh",
+    "run:api": "./scripts/run_api.sh",
+    "run:web": "./scripts/run_web.sh",
+    "run:mobile": "./scripts/run_mobile.sh",
+    "split:repos": "./scripts/split_repos.sh",
+    "dev:web": "npm --workspace apps/web run dev",
+    "dev:mobile": "npm --workspace apps/mobile run dev",
+    "typecheck": "npm -ws run typecheck",
+    "lint": "npm -ws run lint",
+    "test:api": "./scripts/test_api.sh",
+    "test:ingest": "./scripts/test_ingest.sh",
+    "test": "npm run test:api && npm run test:ingest"
+  },
+  "dependencies": {
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

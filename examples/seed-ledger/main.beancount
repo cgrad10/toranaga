@@ -1,0 +1,11 @@
+2026-01-01 open Assets:Cash CAD
+2026-01-01 open Income:Salary CAD
+2026-01-01 open Expenses:Groceries CAD
+
+2026-01-05 * "Employer" "Payroll"
+  Assets:Cash       5000 CAD
+  Income:Salary
+
+2026-01-06 * "Supermarket" "Groceries"
+  Expenses:Groceries   125 CAD
+  Assets:Cash

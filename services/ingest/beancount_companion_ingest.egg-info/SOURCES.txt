@@ -1,0 +1,15 @@
+README.md
+pyproject.toml
+beancount_companion_ingest.egg-info/PKG-INFO
+beancount_companion_ingest.egg-info/SOURCES.txt
+beancount_companion_ingest.egg-info/dependency_links.txt
+beancount_companion_ingest.egg-info/entry_points.txt
+beancount_companion_ingest.egg-info/requires.txt
+beancount_companion_ingest.egg-info/top_level.txt
+ingest/__init__.py
+ingest/beanquery.py
+ingest/cli.py
+ingest/config.py
+ingest/pipeline.py
+ingest/schema.py
+tests/test_income_pairing.py

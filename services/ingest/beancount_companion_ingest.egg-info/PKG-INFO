@@ -1,0 +1,8 @@
+Metadata-Version: 2.4
+Name: beancount-companion-ingest
+Version: 0.1.0
+Summary: Ingest Beancount ledger snapshots into local SQLite
+Requires-Python: >=3.11
+Requires-Dist: beancount>=2.3.6
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.0; extra == "dev"

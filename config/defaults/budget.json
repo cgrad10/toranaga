@@ -1,0 +1,27 @@
+{
+  "base_currency": "CAD",
+  "months_for_report": 6,
+  "budgets_cad": {
+    "Groceries": 900.0,
+    "Rent": 2000.0,
+    "Utilities": 300.0,
+    "Transport": 400.0,
+    "Dining": 300.0,
+    "Entertainment": 250.0,
+    "Medical": 150.0,
+    "Other": 500.0
+  },
+  "expense_rules": [
+    { "category": "Groceries", "account_regex": "^Expenses:Groceries" },
+    { "category": "Rent", "account_regex": "^Expenses:Rent" },
+    { "category": "Utilities", "account_regex": "^Expenses:Utilities" },
+    { "category": "Transport", "account_regex": "^Expenses:Transport" },
+    { "category": "Dining", "account_regex": "^Expenses:Dining" },
+    { "category": "Entertainment", "account_regex": "^Expenses:Entertainment" },
+    { "category": "Medical", "account_regex": "^Expenses:Medical" }
+  ],
+  "income_rules": [
+    { "category": "Salary", "account_regex": "^Income:Salary" },
+    { "category": "OtherIncome", "account_regex": "^Income:" }
+  ]
+}

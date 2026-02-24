@@ -1,0 +1,2 @@
+[console_scripts]
+beancount-ingest = ingest.cli:main

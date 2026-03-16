@@ -8,6 +8,7 @@ export function ThemeToggle(props: { theme: DashboardTheme; mode: ThemeMode; onC
       theme={props.theme}
       value={props.mode}
       onChange={props.onChange}
+      ariaLabel="Color theme"
       options={[
         { key: "light", label: "Light" },
         { key: "dark", label: "Dark" },

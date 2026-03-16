@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { LayoutChangeEvent, Platform, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import Svg, { Line, Rect } from "react-native-svg";
 import { lightTheme } from "../theme/tokens";
 import { DashboardTheme } from "../theme/types";
@@ -49,6 +49,7 @@ function eventLocationX(event: unknown): number | null {
 export function BarSeries(props: BarSeriesProps) {
   const [width, setWidth] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
   const window = useWindowDimensions();
   const theme = props.theme ?? lightTheme;
   const height = props.height ?? 180;
@@ -107,6 +108,18 @@ export function BarSeries(props: BarSeriesProps) {
     props.onHoverPoint(hoverIndex === null ? null : props.points[hoverIndex]);
   }, [hoverIndex, props]);
 
+  useEffect(() => {
+    if (props.points.length === 0) {
+      setKeyboardIndex(null);
+      return;
+    }
+    if (selectedIndex !== null) {
+      setKeyboardIndex(selectedIndex);
+      return;
+    }
+    setKeyboardIndex(0);
+  }, [props.points.length, selectedIndex]);
+
   function onLayout(event: LayoutChangeEvent) {
     const nextWidth = Math.floor(event.nativeEvent.layout.width);
     if (nextWidth !== width) {
@@ -133,7 +146,18 @@ export function BarSeries(props: BarSeriesProps) {
     if (index === null || !props.onSelectPoint) {
       return;
     }
+    setKeyboardIndex(index);
     props.onSelectPoint(props.points[index]);
+  }
+
+  function moveKeyboard(delta: number) {
+    if (props.points.length === 0) {
+      return;
+    }
+    const current = keyboardIndex ?? selectedIndex ?? 0;
+    const next = clamp(current + delta, 0, props.points.length - 1);
+    setKeyboardIndex(next);
+    props.onHoverPoint?.(props.points[next]);
   }
 
   const overlayHandlers: Record<string, unknown> = {
@@ -165,6 +189,26 @@ export function BarSeries(props: BarSeriesProps) {
     };
   }
 
+  const keyboardHandlers =
+    Platform.OS === "web"
+      ? {
+          onKeyDown: (event: unknown) => {
+            const native = event as { key?: string; preventDefault?: () => void };
+            if (native.key === "ArrowLeft" || native.key === "ArrowDown") {
+              native.preventDefault?.();
+              moveKeyboard(-1);
+            } else if (native.key === "ArrowRight" || native.key === "ArrowUp") {
+              native.preventDefault?.();
+              moveKeyboard(1);
+            } else if (native.key === "Enter" || native.key === " ") {
+              native.preventDefault?.();
+              const active = keyboardIndex ?? selectedIndex ?? null;
+              selectIndex(active);
+            }
+          },
+        }
+      : {};
+
   if (props.points.length === 0) {
     return (
       <View
@@ -183,7 +227,7 @@ export function BarSeries(props: BarSeriesProps) {
     );
   }
 
-  const activeIndex = hoverIndex;
+  const activeIndex = hoverIndex ?? keyboardIndex ?? selectedIndex;
   const activeRow = bars && activeIndex !== null ? bars.rows[activeIndex] : null;
   const activeLabel =
     activeIndex !== null
@@ -255,7 +299,20 @@ export function BarSeries(props: BarSeriesProps) {
         </View>
       ) : null}
 
-      <View style={StyleSheet.absoluteFill} pointerEvents="box-only" {...(overlayHandlers as object)} />
+      <Pressable
+        accessibilityRole="adjustable"
+        accessibilityLabel="Bar chart"
+        focusable
+        style={StyleSheet.absoluteFill}
+        pointerEvents="box-only"
+        onFocus={() => {
+          if (keyboardIndex === null && props.points.length > 0) {
+            setKeyboardIndex(selectedIndex ?? 0);
+          }
+        }}
+        {...(overlayHandlers as object)}
+        {...(keyboardHandlers as object)}
+      />
     </View>
   );
 }

@@ -1,9 +1,9 @@
 import {
+  AnnualBudgetResponse,
+  BudgetCategoryType,
+  BudgetOverride,
   BudgetSuggestion,
-  ForecastPoint,
-  ForecastV2CompareResponse,
-  ForecastV2ProjectionResponse,
-  ForecastV2Settings,
+  CategoryTypeInfo,
   IncomePoint,
   MonthlyCashflowPoint,
   NetWorthPoint,
@@ -25,13 +25,6 @@ export class ApiClientError extends Error {
     this.body = args.body ?? null;
   }
 }
-
-export type ForecastDetails = {
-  points: ForecastPoint[];
-  assumptions: Record<string, unknown> | null;
-  model_version: string | null;
-  generated_at: string | null;
-};
 
 export type SpendingDrilldownTransaction = {
   posting_date: string;
@@ -80,15 +73,18 @@ export type ApiClient = {
   getMonthlyCashflow: (params?: { from?: string; to?: string }) => Promise<MonthlyCashflowPoint[]>;
   getCurrentBudget: () => Promise<{ month: string | null; items: BudgetSuggestion[] }>;
   recalculateBudgets: () => Promise<{ ok: boolean; exit_code: number }>;
-  getForecast: (months?: number) => Promise<ForecastPoint[]>;
-  getForecastDetails: (months?: number) => Promise<ForecastDetails>;
-  getForecastV2Settings: () => Promise<ForecastV2Settings>;
-  putForecastV2Settings: (settings: ForecastV2Settings) => Promise<ForecastV2Settings>;
-  getForecastV2Projection: (params?: {
-    scenario?: "base" | "conservative" | "optimistic";
-    months?: number;
-  }) => Promise<ForecastV2ProjectionResponse>;
-  getForecastV2Compare: (params?: { months?: number }) => Promise<ForecastV2CompareResponse>;
+  getBudgetSpreadsheet: (year: string) => Promise<AnnualBudgetResponse>;
+  putBudgetOverride: (month: string, category: string, amountCad: number) => Promise<{ override: BudgetOverride }>;
+  deleteBudgetOverride: (month: string, category: string) => Promise<{ ok: boolean }>;
+  getSavingsAccounts: () => Promise<{ selected: string[]; available: string[] }>;
+  addSavingsAccount: (account: string) => Promise<{ ok: boolean }>;
+  removeSavingsAccount: (account: string) => Promise<{ ok: boolean }>;
+  getCategoryTypes: () => Promise<{ categories: CategoryTypeInfo[] }>;
+  setCategoryTypeOverride: (category: string, categoryType: BudgetCategoryType) => Promise<{ ok: boolean }>;
+  removeCategoryTypeOverride: (category: string) => Promise<{ ok: boolean }>;
+  getCategorySources: () => Promise<{ sources: Record<string, string> }>;
+  hideBudgetCategory: (category: string) => Promise<{ ok: boolean }>;
+  unhideBudgetCategory: (category: string) => Promise<{ ok: boolean }>;
 };
 
 export function createApiClient(baseUrl: string): ApiClient {
@@ -151,10 +147,6 @@ export function createApiClient(baseUrl: string): ApiClient {
     return body as T;
   }
 
-  async function fetchForecastDetails(months = 6): Promise<ForecastDetails> {
-    return await requestJson<ForecastDetails>(`/forecast/spending?months=${months}`);
-  }
-
   return {
     async getNetWorth(params) {
       const query = new URLSearchParams();
@@ -213,42 +205,77 @@ export function createApiClient(baseUrl: string): ApiClient {
       return payload;
     },
 
-    async getForecast(months = 6) {
-      const payload = await fetchForecastDetails(months);
-      return payload.points;
+    async getBudgetSpreadsheet(year) {
+      return await requestJson<AnnualBudgetResponse>(`/budgets/spreadsheet?year=${year}`);
     },
 
-    async getForecastDetails(months = 6) {
-      return await fetchForecastDetails(months);
+    async putBudgetOverride(month, category, amountCad) {
+      return await requestJson<{ override: BudgetOverride }>(
+        `/budgets/overrides/${encodeURIComponent(month)}/${encodeURIComponent(category)}`,
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount_cad: amountCad }) }
+      );
     },
 
-    async getForecastV2Settings() {
-      const payload = await requestJson<{ settings: ForecastV2Settings }>("/forecast/v2/settings");
-      return payload.settings;
+    async deleteBudgetOverride(month, category) {
+      return await requestJson<{ ok: boolean }>(
+        `/budgets/overrides/${encodeURIComponent(month)}/${encodeURIComponent(category)}`,
+        { method: "DELETE" }
+      );
     },
 
-    async putForecastV2Settings(settings) {
-      const payload = await requestJson<{ settings: ForecastV2Settings }>("/forecast/v2/settings", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(settings),
+    async getSavingsAccounts() {
+      return await requestJson<{ selected: string[]; available: string[] }>("/budgets/savings-accounts");
+    },
+
+    async addSavingsAccount(account) {
+      return await requestJson<{ ok: boolean }>("/budgets/savings-accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account }),
       });
-      return payload.settings;
     },
 
-    async getForecastV2Projection(params) {
-      const query = new URLSearchParams();
-      if (params?.scenario) query.set("scenario", params.scenario);
-      if (typeof params?.months === "number") query.set("months", String(params.months));
-      return await requestJson<ForecastV2ProjectionResponse>(`/forecast/v2/projection?${query.toString()}`);
+    async removeSavingsAccount(account) {
+      return await requestJson<{ ok: boolean }>(
+        `/budgets/savings-accounts/${encodeURIComponent(account)}`,
+        { method: "DELETE" }
+      );
     },
 
-    async getForecastV2Compare(params) {
-      const query = new URLSearchParams();
-      if (typeof params?.months === "number") query.set("months", String(params.months));
-      return await requestJson<ForecastV2CompareResponse>(`/forecast/v2/projection/compare?${query.toString()}`);
+    async getCategoryTypes() {
+      return await requestJson<{ categories: CategoryTypeInfo[] }>("/budgets/category-types");
+    },
+
+    async setCategoryTypeOverride(category, categoryType) {
+      return await requestJson<{ ok: boolean }>(
+        `/budgets/category-types/${encodeURIComponent(category)}`,
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category_type: categoryType }) }
+      );
+    },
+
+    async removeCategoryTypeOverride(category) {
+      return await requestJson<{ ok: boolean }>(
+        `/budgets/category-types/${encodeURIComponent(category)}`,
+        { method: "DELETE" }
+      );
+    },
+
+    async getCategorySources() {
+      return await requestJson<{ sources: Record<string, string> }>("/budgets/category-sources");
+    },
+
+    async hideBudgetCategory(category) {
+      return await requestJson<{ ok: boolean }>(
+        `/budgets/hidden-categories/${encodeURIComponent(category)}`,
+        { method: "PUT" }
+      );
+    },
+
+    async unhideBudgetCategory(category) {
+      return await requestJson<{ ok: boolean }>(
+        `/budgets/hidden-categories/${encodeURIComponent(category)}`,
+        { method: "DELETE" }
+      );
     },
   };
 }

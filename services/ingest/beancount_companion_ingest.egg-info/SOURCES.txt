@@ -13,3 +13,4 @@ ingest/config.py
 ingest/pipeline.py
 ingest/schema.py
 tests/test_income_pairing.py
+tests/test_pipeline_logic.py

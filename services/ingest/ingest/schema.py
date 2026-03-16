@@ -122,6 +122,32 @@ CREATE INDEX IF NOT EXISTS idx_income_postings_month_category ON income_postings
 CREATE INDEX IF NOT EXISTS idx_budget_suggestions_month ON budget_suggestions(month);
 CREATE INDEX IF NOT EXISTS idx_forecast_monthly_generated_at ON forecast_monthly(generated_at);
 CREATE INDEX IF NOT EXISTS idx_forecast_events_month_type ON forecast_events(month, event_type);
+
+CREATE TABLE IF NOT EXISTS budget_overrides (
+  month      TEXT NOT NULL,
+  category   TEXT NOT NULL,
+  amount_cad REAL NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (month, category)
+);
+
+CREATE INDEX IF NOT EXISTS idx_budget_overrides_month ON budget_overrides(month);
+
+CREATE TABLE IF NOT EXISTS budget_savings_accounts (
+  account TEXT PRIMARY KEY,
+  added_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS budget_category_type_overrides (
+  category TEXT PRIMARY KEY,
+  category_type TEXT NOT NULL CHECK(category_type IN ('fixed', 'non_monthly_fixed', 'discretionary')),
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS budget_hidden_categories (
+  category TEXT PRIMARY KEY,
+  hidden_at TEXT NOT NULL
+);
 """
 
 

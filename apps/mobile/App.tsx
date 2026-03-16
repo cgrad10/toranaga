@@ -34,5 +34,13 @@ export default function App() {
     );
   }
 
-  return <Dashboard apiBaseUrl={resolveApiBaseUrl()} refreshMs={5000} />;
+  return (
+    <Dashboard
+      apiBaseUrl={resolveApiBaseUrl()}
+      refreshMs={5000}
+      defaultTab="overview"
+      defaultTimeRange="6M"
+      density="comfortable"
+    />
+  );
 }

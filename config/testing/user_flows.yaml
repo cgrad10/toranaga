@@ -1,0 +1,286 @@
+flows:
+  - id: health_status
+    name: Health endpoint status
+    service: api
+    description: API health payload includes schema readiness diagnostics.
+    risk: high
+    required: true
+    tests:
+      - tests/test_health.py::test_health_endpoint
+
+  - id: schema_not_ready_diagnostics
+    name: Missing ingest schema diagnostics
+    service: api
+    description: Analytics endpoints return INGEST_SCHEMA_NOT_READY when required tables are missing.
+    risk: high
+    required: true
+    tests:
+      - tests/test_health.py::test_missing_ingest_schema_returns_503_with_diagnostics
+
+  - id: periodic_refresh_lifespan
+    name: Periodic refresh scheduler lifecycle
+    service: api
+    description: Scheduler starts and stops correctly through FastAPI lifespan hooks.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_health.py::test_lifespan_starts_and_stops_scheduler_when_periodic_refresh_enabled
+
+  - id: seed_lifecycle_happy_path
+    name: Seed lifecycle happy path
+    service: api
+    description: Create, list, get, and refresh seed successfully.
+    risk: high
+    required: true
+    tests:
+      - tests/test_seeds.py::test_seed_create_list_get_and_refresh
+
+  - id: seed_validation_missing_entry
+    name: Seed validation for missing entry file
+    service: api
+    description: Seed creation rejects non-existent local entry files.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_seeds.py::test_seed_create_rejects_missing_local_entry
+
+  - id: seed_refresh_failure
+    name: Seed refresh failure handling
+    service: api
+    description: Failed refresh transitions seed to error with diagnostics.
+    risk: high
+    required: true
+    tests:
+      - tests/test_seeds.py::test_seed_refresh_failure_sets_error_status
+
+  - id: income_filters
+    name: Income endpoint filtering
+    service: api
+    description: Income endpoint respects month range and category grouping output.
+    risk: high
+    required: true
+    tests:
+      - tests/test_income_cashflow.py::test_income_endpoint_filters
+
+  - id: income_drilldown
+    name: Income drilldown transactions
+    service: api
+    description: Income drilldown returns ranked categories and transaction detail.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_income_cashflow.py::test_income_drilldown_returns_top_and_transactions
+
+  - id: cashflow_gap_fill
+    name: Cashflow monthly gap fill
+    service: api
+    description: Cashflow timeline includes empty months and correct savings-rate handling.
+    risk: high
+    required: true
+    tests:
+      - tests/test_income_cashflow.py::test_cashflow_monthly_fills_missing_months
+
+  - id: forecast_v2_migration
+    name: Forecast v2 settings migration
+    service: api
+    description: Legacy JSON forecast settings migrate into v2 settings endpoint.
+    risk: high
+    required: true
+    tests:
+      - tests/test_forecast_v2.py::test_forecast_v2_migrates_from_json
+
+  - id: forecast_v2_projection_compare
+    name: Forecast v2 projection and compare
+    service: api
+    description: Forecast v2 settings update drives projection and scenario comparison outputs.
+    risk: high
+    required: true
+    tests:
+      - tests/test_forecast_v2.py::test_forecast_v2_settings_put_and_projection
+
+  - id: forecast_v2_event_validation
+    name: Forecast v2 event month validation
+    service: api
+    description: Invalid event months are rejected with validation errors.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_forecast_v2.py::test_forecast_v2_rejects_invalid_event_month
+
+  - id: forecast_v2_calibration_validation
+    name: Forecast v2 calibration bounds validation
+    service: api
+    description: Invalid calibration bounds are rejected.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_forecast_v2.py::test_forecast_v2_rejects_invalid_calibration_bounds
+
+  - id: forecast_v2_backtest_gap_exclusion
+    name: Forecast v2 backtest synthetic-gap exclusion
+    service: api
+    description: Synthetic zero-gap months are excluded from backtest metrics.
+    risk: high
+    required: true
+    tests:
+      - tests/test_forecast_v2.py::test_forecast_v2_backtest_excludes_zero_gap_months
+
+  - id: forecast_v2_low_activity_filter
+    name: Forecast v2 low-activity filtering
+    service: api
+    description: Low-activity months are filtered from training windows.
+    risk: high
+    required: true
+    tests:
+      - tests/test_forecast_v2.py::test_forecast_v2_filters_low_activity_months
+
+  - id: repository_missing_tables
+    name: Repository missing-table detection
+    service: api
+    description: Required ingest analytics table gaps are detected accurately.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_repository.py::test_missing_ingest_analytics_tables_detects_required_gaps
+
+  - id: repository_cash_balance_regex
+    name: Repository cash balance regex behavior
+    service: api
+    description: Account-regex cash balance reader handles valid and invalid regex cases.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_repository.py::test_read_accounts_cash_balance_matches_regex_and_handles_invalid_regex
+
+  - id: repository_forecast_history_gap_fill
+    name: Repository forecast history gap handling
+    service: api
+    description: Forecast history fills month gaps and excludes current month when completed-only.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_repository.py::test_read_forecast_history_fills_gaps_and_excludes_current_month
+
+  - id: ingest_income_pairing_exclusion
+    name: Ingest income pairing exclusion
+    service: ingest
+    description: Completed pair links are excluded from income aggregation.
+    risk: high
+    required: true
+    tests:
+      - tests/test_income_pairing.py::test_income_excludes_completed_pair_links
+
+  - id: ingest_pair_link_completion
+    name: Ingest pair-link completion logic
+    service: ingest
+    description: Pair completion requires both sides, currency match, and tolerance checks.
+    risk: high
+    required: true
+    tests:
+      - tests/test_pipeline_logic.py::test_completed_pair_links_requires_both_sides_and_currency_match
+
+  - id: ingest_spending_filters
+    name: Ingest spending currency and pair filters
+    service: ingest
+    description: Spending aggregation filters by base currency and excluded pair links.
+    risk: high
+    required: true
+    tests:
+      - tests/test_pipeline_logic.py::test_compute_monthly_spending_filters_currency_and_pair_links
+
+  - id: ingest_income_sign_and_fallback
+    name: Ingest income sign normalization and fallback categories
+    service: ingest
+    description: Income aggregation flips sign, filters excluded pairs, and applies fallback categories.
+    risk: high
+    required: true
+    tests:
+      - tests/test_pipeline_logic.py::test_compute_monthly_income_and_postings_flip_sign_and_fallback
+
+  - id: ingest_budget_lookback
+    name: Ingest budget suggestion lookback
+    service: ingest
+    description: Budget suggestions use expected trailing lookback window.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_pipeline_logic.py::test_compute_budget_suggestions_uses_lookback_window
+
+  - id: ingest_forecast_history_handling
+    name: Ingest forecast empty/history handling
+    service: ingest
+    description: Forecast logic handles empty history and rolling monthly projections.
+    risk: medium
+    required: true
+    tests:
+      - tests/test_pipeline_logic.py::test_compute_forecast_handles_empty_and_non_empty_history
+
+  - id: e2e_api_schema_readiness
+    source: e2e
+    name: E2E API schema readiness
+    service: api
+    description: Before refresh, health reports schema-not-ready and analytics endpoints reject requests.
+    risk: high
+    required: true
+    tests:
+      - tests/e2e/steps/test_api_e2e.py::test_api_health_schema_not_ready
+
+  - id: e2e_api_refresh_readiness
+    source: e2e
+    name: E2E API refresh readiness
+    service: api
+    description: Running ingest refresh makes analytics endpoints ready and queryable.
+    risk: high
+    required: true
+    tests:
+      - tests/e2e/steps/test_api_e2e.py::test_api_ingest_refresh_enables_analytics
+
+  - id: e2e_api_seed_lifecycle
+    source: e2e
+    name: E2E API seed lifecycle
+    service: api
+    description: Create/list/get/refresh seed flow succeeds end-to-end.
+    risk: high
+    required: true
+    tests:
+      - tests/e2e/steps/test_api_e2e.py::test_api_seed_lifecycle
+
+  - id: e2e_api_income_cashflow
+    source: e2e
+    name: E2E API income and cashflow analytics
+    service: api
+    description: Post-refresh income and cashflow endpoints return populated timelines.
+    risk: medium
+    required: true
+    tests:
+      - tests/e2e/steps/test_api_e2e.py::test_api_income_and_cashflow_timeline
+
+  - id: e2e_api_forecast_v2
+    source: e2e
+    name: E2E API forecast v2 planning
+    service: api
+    description: Forecast settings update and projection compare flow works end-to-end.
+    risk: high
+    required: true
+    tests:
+      - tests/e2e/steps/test_api_e2e.py::test_api_forecast_v2_update_and_projection
+
+  - id: e2e_web_dashboard_smoke
+    source: e2e
+    name: E2E web dashboard smoke
+    service: web
+    description: User can open dashboard, switch range, and navigate to planning tab.
+    risk: high
+    required: true
+    tests:
+      - tests/e2e/steps/test_web_e2e.py::test_web_dashboard_smoke
+
+  - id: e2e_web_forecast_settings
+    source: e2e
+    name: E2E web forecast settings persistence
+    service: web
+    description: User updates horizon in web UI and API reflects the saved value.
+    risk: high
+    required: true
+    tests:
+      - tests/e2e/steps/test_web_e2e.py::test_web_forecast_settings_persist

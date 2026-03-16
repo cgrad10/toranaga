@@ -18,29 +18,28 @@ import {
   createApiClient,
 } from "@beancount/api-client";
 import {
-  ForecastV2CompareResponse,
-  ForecastV2ProjectionPoint,
-  ForecastV2ProjectionResponse,
-  ForecastV2Settings,
+  AnnualBudgetResponse,
+  BudgetCategoryType,
+  CategoryTypeInfo,
   IncomePoint,
   MonthlyCashflowPoint,
   NetWorthPoint,
   SpendingPoint,
 } from "@beancount/domain";
-import { BarSeries } from "./charts/BarSeries";
 import { LineSeries } from "./charts/LineSeries";
 import { MultiLineSeries, MultiLineSeriesSeries } from "./charts/MultiLineSeries";
-import { PieSeries } from "./charts/PieSeries";
 import { Card, KpiPill, ScreenShell, SectionHeader, SegmentedControl, ThemeToggle } from "./components";
+import { useRangeSelection } from "./dashboard/hooks/useRangeSelection";
+import { BudgetScreen } from "./dashboard/screens/BudgetScreen";
+import { ExpensesScreen } from "./dashboard/screens/ExpensesScreen";
+import { IncomeScreen } from "./dashboard/screens/IncomeScreen";
+import { OverviewScreen } from "./dashboard/screens/OverviewScreen";
+import { SavingsScreen } from "./dashboard/screens/SavingsScreen";
+import { CategoryRow, TabKey, TimeRangeKey, XYPoint } from "./dashboard/types";
 import { themeForMode } from "./theme/useTheme";
 import { ThemeMode } from "./theme/types";
 
-type TabKey = "overview" | "income" | "expenses" | "savings" | "forecasting";
-type TimeRangeKey = "3M" | "6M" | "12M" | "ALL";
-type ForecastScenarioKey = "base" | "conservative" | "optimistic";
-
-type XYPoint = { x: string; y: number };
-type CategoryRow = { category: string; amount: number };
+export type { TabKey, TimeRangeKey } from "./dashboard/types";
 
 function monthKeyFromDate(date: Date): string {
   const year = date.getFullYear();
@@ -127,7 +126,8 @@ function transactionSummary(payee: string, narration: string): string {
 function summaryTextForHoveredMonth(
   month: string | null,
   categoriesByMonth: Map<string, CategoryRow[]>,
-  formatCad: Intl.NumberFormat
+  formatCad: Intl.NumberFormat,
+  resolveDisplayName: (category: string) => string
 ): string | null {
   if (!month) {
     return null;
@@ -137,50 +137,8 @@ function summaryTextForHoveredMonth(
     return `${month}: no category data`;
   }
   const top = rows.slice(0, 3);
-  const text = top.map((row) => `${row.category} ${formatCad.format(row.amount)}`).join(" | ");
+  const text = top.map((row) => `${resolveDisplayName(row.category)} ${formatCad.format(row.amount)}`).join(" | ");
   return `${month}: ${text}`;
-}
-
-function parseNumberInput(value: string): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return 0;
-  return parsed;
-}
-
-function defaultForecastSettings(): ForecastV2Settings {
-  return {
-    base_currency: "CAD",
-    default_horizon_months: 12,
-    starting_cash_mode: "fixed",
-    starting_cash_fixed_cad: 0,
-    starting_cash_account_regex: "^Assets:",
-    income_growth_annual_pct: 0,
-    expense_growth_annual_pct: 0,
-    monthly_investing_cad: 0,
-    calibration_lookback_months: 12,
-    calibration_min_activity_cad: 1000,
-    scenarios: [
-      {
-        scenario_key: "base",
-        income_multiplier: 1,
-        expense_multiplier: 1,
-        investing_multiplier: 1,
-      },
-      {
-        scenario_key: "conservative",
-        income_multiplier: 0.97,
-        expense_multiplier: 1.06,
-        investing_multiplier: 1,
-      },
-      {
-        scenario_key: "optimistic",
-        income_multiplier: 1.03,
-        expense_multiplier: 0.95,
-        investing_multiplier: 1,
-      },
-    ],
-    events: [],
-  };
 }
 
 const TAB_CONFIG: Array<{ key: TabKey; label: string }> = [
@@ -188,7 +146,7 @@ const TAB_CONFIG: Array<{ key: TabKey; label: string }> = [
   { key: "income", label: "Income" },
   { key: "expenses", label: "Expenses" },
   { key: "savings", label: "Savings" },
-  { key: "forecasting", label: "Forecasting" },
+  { key: "budget", label: "Budget" },
 ];
 
 const RANGE_CONFIG: Array<{ key: TimeRangeKey; label: string; months: number | null }> = [
@@ -198,10 +156,31 @@ const RANGE_CONFIG: Array<{ key: TimeRangeKey; label: string; months: number | n
   { key: "ALL", label: "All", months: null },
 ];
 
-export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
+function resolveDefaultTab(value: TabKey | undefined): TabKey {
+  if (!value) {
+    return "overview";
+  }
+  return TAB_CONFIG.some((tab) => tab.key === value) ? value : "overview";
+}
+
+function resolveDefaultRange(value: TimeRangeKey | undefined): TimeRangeKey {
+  if (!value) {
+    return "6M";
+  }
+  return RANGE_CONFIG.some((range) => range.key === value) ? value : "6M";
+}
+
+export function Dashboard(props: {
+  apiBaseUrl: string;
+  refreshMs?: number;
+  defaultTimeRange?: TimeRangeKey;
+  defaultTab?: TabKey;
+  density?: "comfortable" | "compact";
+}) {
   const api = useMemo(() => createApiClient(props.apiBaseUrl), [props.apiBaseUrl]);
   const refreshMs = props.refreshMs ?? 10000;
   const window = useWindowDimensions();
+  const compactDensity = props.density === "compact";
 
   const [themeMode, setThemeMode] = useState<ThemeMode>("light");
   const theme = useMemo(() => themeForMode(themeMode), [themeMode]);
@@ -209,26 +188,15 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
   const [contentOpacity] = useState(() => new Animated.Value(1));
   const [contentTranslateY] = useState(() => new Animated.Value(0));
 
-  const [activeTab, setActiveTab] = useState<TabKey>("overview");
-  const [timeRange, setTimeRange] = useState<TimeRangeKey>("12M");
-  const [fromMonth, setFromMonth] = useState<string | null>(null);
-  const [toMonth, setToMonth] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<TabKey>(() => resolveDefaultTab(props.defaultTab));
+  const { timeRange, setTimeRange, fromMonth, toMonth } = useRangeSelection(
+    resolveDefaultRange(props.defaultTimeRange)
+  );
 
   const [netWorth, setNetWorth] = useState<NetWorthPoint[]>([]);
   const [spending, setSpending] = useState<SpendingPoint[]>([]);
   const [income, setIncome] = useState<IncomePoint[]>([]);
   const [cashflow, setCashflow] = useState<MonthlyCashflowPoint[]>([]);
-  const [forecastV2Settings, setForecastV2Settings] = useState<ForecastV2Settings | null>(null);
-  const [forecastV2Draft, setForecastV2Draft] = useState<ForecastV2Settings>(defaultForecastSettings);
-  const [forecastV2Projection, setForecastV2Projection] = useState<ForecastV2ProjectionResponse | null>(null);
-  const [forecastV2Compare, setForecastV2Compare] = useState<ForecastV2CompareResponse | null>(null);
-  const [forecastV2Scenario, setForecastV2Scenario] = useState<ForecastScenarioKey>("base");
-  const [forecastV2Saving, setForecastV2Saving] = useState(false);
-  const [forecastV2Dirty, setForecastV2Dirty] = useState(false);
-  const [activeProjectionMonth, setActiveProjectionMonth] = useState<string | null>(null);
-  const [hoveredProjectionMonth, setHoveredProjectionMonth] = useState<string | null>(null);
-  const [advancedControlsOpen, setAdvancedControlsOpen] = useState(false);
-  const [advancedAnalyticsOpen, setAdvancedAnalyticsOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -237,6 +205,7 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
   const [selectedSpendingMonth, setSelectedSpendingMonth] = useState<string | null>(null);
   const [hoveredSpendingMonth, setHoveredSpendingMonth] = useState<string | null>(null);
   const [visibleExpenseTrendCategories, setVisibleExpenseTrendCategories] = useState<string[]>([]);
+  const [selectedExpenseTrendMonth, setSelectedExpenseTrendMonth] = useState<string | null>(null);
   const [hoveredExpenseTrendMonth, setHoveredExpenseTrendMonth] = useState<string | null>(null);
   const [spendingDrilldownCategories, setSpendingDrilldownCategories] = useState<SpendingDrilldownCategory[]>([]);
   const [spendingDrilldownLoading, setSpendingDrilldownLoading] = useState(false);
@@ -251,6 +220,17 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
   const [incomeDrilldownError, setIncomeDrilldownError] = useState<string | null>(null);
   const [selectedIncomeDrilldownCategory, setSelectedIncomeDrilldownCategory] = useState<string | null>(null);
   const [hoveredIncomeDrilldownCategory, setHoveredIncomeDrilldownCategory] = useState<string | null>(null);
+  const [savingsTableOpen, setSavingsTableOpen] = useState(false);
+
+  const [showLedgerNames, setShowLedgerNames] = useState(false);
+  const [categorySources, setCategorySources] = useState<Record<string, string>>({});
+
+  const [budgetSpreadsheet, setBudgetSpreadsheet] = useState<AnnualBudgetResponse | null>(null);
+  const [budgetSpreadsheetLoading, setBudgetSpreadsheetLoading] = useState(false);
+  const [budgetSpreadsheetError, setBudgetSpreadsheetError] = useState<string | null>(null);
+  const [budgetYear, setBudgetYear] = useState(() => String(new Date().getFullYear()));
+  const [availableAssetAccounts, setAvailableAssetAccounts] = useState<string[]>([]);
+  const [categoryTypes, setCategoryTypes] = useState<CategoryTypeInfo[]>([]);
 
   const formatCad = useMemo(
     () =>
@@ -270,6 +250,14 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
         maximumFractionDigits: 1,
       }),
     []
+  );
+
+  const resolveDisplayName = useCallback(
+    (category: string): string => {
+      if (!showLedgerNames) return category;
+      return categorySources[category] ?? category;
+    },
+    [showLedgerNames, categorySources]
   );
 
   const currentMonthKey = useMemo(() => monthKeyFromDate(new Date()), []);
@@ -320,20 +308,6 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
       }),
     ]).start();
   }, [activeTab, contentOpacity, contentTranslateY, reduceMotionEnabled]);
-
-  useEffect(() => {
-    const range = RANGE_CONFIG.find((entry) => entry.key === timeRange);
-    if (!range || range.months === null) {
-      setFromMonth(null);
-      setToMonth(null);
-      return;
-    }
-
-    const currentMonth = monthKeyFromDate(new Date());
-    const from = shiftMonth(currentMonth, -(range.months - 1));
-    setFromMonth(from);
-    setToMonth(currentMonth);
-  }, [timeRange]);
 
   const spendingByMonth = useMemo(() => aggregateMonthly(spending), [spending]);
   const incomeByMonth = useMemo(() => aggregateMonthly(income), [income]);
@@ -396,12 +370,12 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
       const byMonth = byCategoryByMonth.get(row.category) ?? new Map<string, number>();
       return {
         id: row.category,
-        label: row.category,
+        label: resolveDisplayName(row.category),
         color: expenseTrendPalette[index % expenseTrendPalette.length] ?? theme.colors.accentPrimary,
         points: expenseTrendMonths.map((month) => ({ x: month, y: byMonth.get(month) ?? 0 })),
       };
     });
-  }, [expenseRankedCategories, expenseTrendMonths, expenseTrendPalette, spending, theme.colors.accentPrimary]);
+  }, [expenseRankedCategories, expenseTrendMonths, expenseTrendPalette, resolveDisplayName, spending, theme.colors.accentPrimary]);
   const defaultVisibleExpenseTrendCategories = useMemo(
     () => expenseRankedCategories.slice(0, 6).map((row) => row.category),
     [expenseRankedCategories]
@@ -451,6 +425,30 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
       .map((row) => `${row.category} ${formatCad.format(row.amount)}`)
       .join(" | ")}`;
   }, [formatCad, hoveredExpenseTrendMonth, visibleExpenseTrendSeries]);
+  const expenseTrendSelectedSummary = useMemo(() => {
+    if (!selectedExpenseTrendMonth) {
+      return null;
+    }
+    if (visibleExpenseTrendSeries.length === 0) {
+      return `${selectedExpenseTrendMonth}: no categories selected`;
+    }
+    const rows = visibleExpenseTrendSeries
+      .map((series) => {
+        const point = series.points.find((entry) => entry.x === selectedExpenseTrendMonth);
+        return {
+          category: series.label,
+          amount: point?.y ?? 0,
+        };
+      })
+      .sort((a, b) => b.amount - a.amount);
+    if (rows.length === 0 || rows.every((row) => row.amount === 0)) {
+      return `${selectedExpenseTrendMonth}: no visible category data`;
+    }
+    return `${selectedExpenseTrendMonth}: ${rows
+      .slice(0, 4)
+      .map((row) => `${row.category} ${formatCad.format(row.amount)}`)
+      .join(" | ")}`;
+  }, [formatCad, selectedExpenseTrendMonth, visibleExpenseTrendSeries]);
   const completedCashflow = useMemo(
     () => cashflow.filter((row) => row.month < currentMonthKey),
     [cashflow, currentMonthKey]
@@ -495,6 +493,20 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
     expenseTrendCategoryIds,
     expenseTrendRangeKey,
   ]);
+
+  useEffect(() => {
+    if (expenseTrendMonths.length === 0) {
+      setSelectedExpenseTrendMonth(null);
+      return;
+    }
+    const latest = expenseTrendMonths[expenseTrendMonths.length - 1];
+    const exists =
+      selectedExpenseTrendMonth !== null &&
+      expenseTrendMonths.some((month) => month === selectedExpenseTrendMonth);
+    if (!exists) {
+      setSelectedExpenseTrendMonth(latest);
+    }
+  }, [expenseTrendMonths, selectedExpenseTrendMonth]);
 
   useEffect(() => {
     if (spendingByMonth.length === 0) {
@@ -622,31 +634,17 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
           spendingPoints,
           incomePoints,
           cashflowPoints,
-          forecastSettingsPayload,
-          forecastProjectionPayload,
-          forecastComparePayload,
         ] = await Promise.all([
           api.getNetWorth({ from: fromDate, to: toDate }),
           api.getSpending(monthParams),
           api.getIncome(monthParams),
           api.getMonthlyCashflow(monthParams),
-          api.getForecastV2Settings(),
-          api.getForecastV2Projection({ scenario: forecastV2Scenario }),
-          api.getForecastV2Compare(),
         ]);
 
         setNetWorth(netWorthPoints);
         setSpending(spendingPoints);
         setIncome(incomePoints);
         setCashflow(cashflowPoints);
-        setForecastV2Settings(forecastSettingsPayload);
-        if (!forecastV2Dirty) {
-          setForecastV2Draft(forecastSettingsPayload);
-        }
-        setForecastV2Projection(forecastProjectionPayload);
-        setActiveProjectionMonth(forecastProjectionPayload.points[0]?.month ?? null);
-        setHoveredProjectionMonth(null);
-        setForecastV2Compare(forecastComparePayload);
         setLastUpdated(new Date());
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to load dashboard data");
@@ -656,7 +654,7 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
         }
       }
     },
-    [api, forecastV2Dirty, forecastV2Scenario, fromMonth, toMonth]
+    [api, fromMonth, toMonth]
   );
 
   useEffect(() => {
@@ -713,27 +711,116 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
   }, [load]);
 
   useEffect(() => {
-    if (!forecastV2Settings) return;
     let cancelled = false;
-    void api
-      .getForecastV2Projection({
-        scenario: forecastV2Scenario,
-        months: forecastV2Settings.default_horizon_months,
-      })
-      .then((projection) => {
-        if (cancelled) return;
-        setForecastV2Projection(projection);
-        setActiveProjectionMonth(projection.points[0]?.month ?? null);
-        setHoveredProjectionMonth(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Failed to refresh forecast projection");
-      });
+    void api.getCategorySources()
+      .then((d) => { if (!cancelled) setCategorySources(d.sources); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [api]);
+
+  useEffect(() => {
+    const webDocument = (
+      globalThis as {
+        document?: {
+          addEventListener?: (type: string, callback: (e: unknown) => void) => void;
+          removeEventListener?: (type: string, callback: (e: unknown) => void) => void;
+        };
+      }
+    ).document;
+    const addListener = webDocument?.addEventListener;
+    const removeListener = webDocument?.removeEventListener;
+    if (!webDocument || typeof addListener !== "function" || typeof removeListener !== "function") {
+      return undefined;
+    }
+
+    function onKeyDown(e: unknown) {
+      const event = e as { ctrlKey?: boolean; metaKey?: boolean; key?: string; preventDefault?: () => void };
+      if (event.ctrlKey && event.key === "t") {
+        event.preventDefault?.();
+        setShowLedgerNames((v) => !v);
+      }
+    }
+
+    addListener("keydown", onKeyDown);
     return () => {
-      cancelled = true;
+      removeListener("keydown", onKeyDown);
     };
-  }, [api, forecastV2Scenario, forecastV2Settings?.default_horizon_months]);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "budget") return;
+    let cancelled = false;
+    setBudgetSpreadsheetLoading(true);
+    void api.getBudgetSpreadsheet(budgetYear)
+      .then((d) => { if (!cancelled) setBudgetSpreadsheet(d); })
+      .catch((e: unknown) => { if (!cancelled) setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to load budget"); })
+      .finally(() => { if (!cancelled) setBudgetSpreadsheetLoading(false); });
+    return () => { cancelled = true; };
+  }, [activeTab, api, budgetYear]);
+
+  useEffect(() => {
+    if (activeTab !== "budget") return;
+    let cancelled = false;
+    void api.getSavingsAccounts()
+      .then((d) => { if (!cancelled) setAvailableAssetAccounts(d.available); })
+      .catch(() => {});
+    void api.getCategoryTypes()
+      .then((d) => { if (!cancelled) setCategoryTypes(d.categories); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeTab, api]);
+
+  const handleAddSavingsAccount = useCallback((account: string) => {
+    void api.addSavingsAccount(account)
+      .then(() => api.getBudgetSpreadsheet(budgetYear))
+      .then((d) => setBudgetSpreadsheet(d))
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to add savings account"));
+  }, [api, budgetYear]);
+
+  const handleRemoveSavingsAccount = useCallback((account: string) => {
+    void api.removeSavingsAccount(account)
+      .then(() => api.getBudgetSpreadsheet(budgetYear))
+      .then((d) => setBudgetSpreadsheet(d))
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to remove savings account"));
+  }, [api, budgetYear]);
+
+  const handleSetCategoryType = useCallback((category: string, categoryType: BudgetCategoryType) => {
+    void api.setCategoryTypeOverride(category, categoryType)
+      .then(() => Promise.all([api.getBudgetSpreadsheet(budgetYear), api.getCategoryTypes()]))
+      .then(([spreadsheet, types]) => { setBudgetSpreadsheet(spreadsheet); setCategoryTypes(types.categories); })
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to update category type"));
+  }, [api, budgetYear]);
+
+  const handleRemoveCategoryTypeOverride = useCallback((category: string) => {
+    void api.removeCategoryTypeOverride(category)
+      .then(() => Promise.all([api.getBudgetSpreadsheet(budgetYear), api.getCategoryTypes()]))
+      .then(([spreadsheet, types]) => { setBudgetSpreadsheet(spreadsheet); setCategoryTypes(types.categories); })
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to reset category type"));
+  }, [api, budgetYear]);
+
+  const handleHideCategory = useCallback((category: string) => {
+    void api.hideBudgetCategory(category)
+      .then(() => Promise.all([api.getBudgetSpreadsheet(budgetYear), api.getCategoryTypes()]))
+      .then(([spreadsheet, types]) => { setBudgetSpreadsheet(spreadsheet); setCategoryTypes(types.categories); })
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to hide category"));
+  }, [api, budgetYear]);
+
+  const handleUnhideCategory = useCallback((category: string) => {
+    void api.unhideBudgetCategory(category)
+      .then(() => Promise.all([api.getBudgetSpreadsheet(budgetYear), api.getCategoryTypes()]))
+      .then(([spreadsheet, types]) => { setBudgetSpreadsheet(spreadsheet); setCategoryTypes(types.categories); })
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to unhide category"));
+  }, [api, budgetYear]);
+
+  const handleBudgetOverride = useCallback((month: string, category: string, amountCad: number | null) => {
+    const action = amountCad === null
+      ? api.deleteBudgetOverride(month, category)
+      : api.putBudgetOverride(month, category, amountCad);
+    void action
+      .then(() => api.getBudgetSpreadsheet(budgetYear))
+      .then((d) => setBudgetSpreadsheet(d))
+      .catch((e: unknown) => setBudgetSpreadsheetError(e instanceof Error ? e.message : "Failed to save override"));
+  }, [api, budgetYear]);
 
   const latestNetWorth = useMemo(() => {
     if (netWorth.length === 0) return 0;
@@ -752,19 +839,23 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
     () => average(completedCashflow.map((point) => point.net_savings_cad)),
     [completedCashflow]
   );
-  const nextForecast = useMemo(
-    () => (forecastV2Projection && forecastV2Projection.points.length > 0 ? forecastV2Projection.points[0] : null),
-    [forecastV2Projection]
-  );
 
   const spendingHoverSummary = useMemo(
-    () => summaryTextForHoveredMonth(hoveredSpendingMonth, spendingCategoriesByMonth, formatCad),
-    [formatCad, hoveredSpendingMonth, spendingCategoriesByMonth]
+    () => summaryTextForHoveredMonth(hoveredSpendingMonth, spendingCategoriesByMonth, formatCad, resolveDisplayName),
+    [formatCad, hoveredSpendingMonth, resolveDisplayName, spendingCategoriesByMonth]
+  );
+  const spendingSelectedSummary = useMemo(
+    () => summaryTextForHoveredMonth(selectedSpendingMonth, spendingCategoriesByMonth, formatCad, resolveDisplayName),
+    [formatCad, resolveDisplayName, selectedSpendingMonth, spendingCategoriesByMonth]
   );
 
   const incomeHoverSummary = useMemo(
-    () => summaryTextForHoveredMonth(hoveredIncomeMonth, incomeCategoriesByMonth, formatCad),
-    [formatCad, hoveredIncomeMonth, incomeCategoriesByMonth]
+    () => summaryTextForHoveredMonth(hoveredIncomeMonth, incomeCategoriesByMonth, formatCad, resolveDisplayName),
+    [formatCad, hoveredIncomeMonth, incomeCategoriesByMonth, resolveDisplayName]
+  );
+  const incomeSelectedSummary = useMemo(
+    () => summaryTextForHoveredMonth(selectedIncomeMonth, incomeCategoriesByMonth, formatCad, resolveDisplayName),
+    [formatCad, incomeCategoriesByMonth, resolveDisplayName, selectedIncomeMonth]
   );
 
   const selectedSpendingDrilldown = useMemo(() => {
@@ -801,13 +892,13 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
     }
     const top = hoveredSpendingDrilldown.transactions.slice(0, 3);
     if (top.length === 0) {
-      return `${hoveredSpendingDrilldown.category}: no transactions`;
+      return `${resolveDisplayName(hoveredSpendingDrilldown.category)}: no transactions`;
     }
     const details = top
       .map((txn) => `${transactionSummary(txn.payee, txn.narration)} ${formatCad.format(txn.amount_cad)}`)
       .join(" | ");
-    return `${hoveredSpendingDrilldown.category}: ${details}`;
-  }, [formatCad, hoveredSpendingDrilldown]);
+    return `${resolveDisplayName(hoveredSpendingDrilldown.category)}: ${details}`;
+  }, [formatCad, hoveredSpendingDrilldown, resolveDisplayName]);
 
   const hoveredIncomeDrilldownSummary = useMemo(() => {
     if (!hoveredIncomeDrilldown) {
@@ -815,13 +906,13 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
     }
     const top = hoveredIncomeDrilldown.transactions.slice(0, 3);
     if (top.length === 0) {
-      return `${hoveredIncomeDrilldown.category}: no transactions`;
+      return `${resolveDisplayName(hoveredIncomeDrilldown.category)}: no transactions`;
     }
     const details = top
       .map((txn) => `${transactionSummary(txn.payee, txn.narration)} ${formatCad.format(txn.amount_cad)}`)
       .join(" | ");
-    return `${hoveredIncomeDrilldown.category}: ${details}`;
-  }, [formatCad, hoveredIncomeDrilldown]);
+    return `${resolveDisplayName(hoveredIncomeDrilldown.category)}: ${details}`;
+  }, [formatCad, hoveredIncomeDrilldown, resolveDisplayName]);
 
   const spendingDrilldownPiePoints = useMemo(
     () => spendingDrilldownCategories.map((category) => ({ x: category.category, y: category.amount_cad })),
@@ -833,53 +924,6 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
     [incomeDrilldownCategories]
   );
 
-  const forecastProjectionPoints = useMemo<ForecastV2ProjectionPoint[]>(
-    () => forecastV2Projection?.points ?? [],
-    [forecastV2Projection]
-  );
-
-  const forecastEndingCashSeries = useMemo(
-    () => forecastProjectionPoints.map((point) => ({ x: point.month, y: point.ending_cash_cad })),
-    [forecastProjectionPoints]
-  );
-
-  const forecastLowerBandSeries = useMemo(
-    () => forecastProjectionPoints.map((point) => ({ x: point.month, y: point.lower_ending_cash_cad })),
-    [forecastProjectionPoints]
-  );
-
-  const forecastUpperBandSeries = useMemo(
-    () => forecastProjectionPoints.map((point) => ({ x: point.month, y: point.upper_ending_cash_cad })),
-    [forecastProjectionPoints]
-  );
-
-  const forecastProjectionByMonth = useMemo(() => {
-    const index = new Map<string, ForecastV2ProjectionPoint>();
-    for (const point of forecastProjectionPoints) {
-      index.set(point.month, point);
-    }
-    return index;
-  }, [forecastProjectionPoints]);
-
-  useEffect(() => {
-    if (forecastProjectionPoints.length === 0) {
-      setActiveProjectionMonth(null);
-      setHoveredProjectionMonth(null);
-      return;
-    }
-    const exists = activeProjectionMonth
-      ? forecastProjectionPoints.some((point) => point.month === activeProjectionMonth)
-      : false;
-    if (!exists) {
-      setActiveProjectionMonth(forecastProjectionPoints[0].month);
-    }
-  }, [activeProjectionMonth, forecastProjectionPoints]);
-
-  const selectedScenarioSummary = useMemo(() => {
-    if (!forecastV2Compare) return null;
-    return forecastV2Compare.scenarios.find((item) => item.scenario_key === forecastV2Scenario) ?? null;
-  }, [forecastV2Compare, forecastV2Scenario]);
-
   const netSavingsSeries = useMemo(
     () => cashflow.map((point) => ({ x: point.month, y: point.net_savings_cad })),
     [cashflow]
@@ -889,197 +933,6 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
     () => cashflow.filter((point) => point.savings_rate !== null).map((point) => ({ x: point.month, y: (point.savings_rate ?? 0) * 100 })),
     [cashflow]
   );
-
-  const forecastNextExpenses = useMemo(
-    () => (forecastProjectionPoints.length > 0 ? forecastProjectionPoints[0].expenses_cad : null),
-    [forecastProjectionPoints]
-  );
-  const forecastHorizonEndingCash = useMemo(
-    () =>
-      forecastProjectionPoints.length > 0
-        ? forecastProjectionPoints[forecastProjectionPoints.length - 1].ending_cash_cad
-        : null,
-    [forecastProjectionPoints]
-  );
-
-  const forecastRunwayMonth = useMemo(() => forecastV2Projection?.runway_month ?? null, [forecastV2Projection]);
-
-  const forecastBacktest = useMemo(() => forecastV2Projection?.backtest_metrics ?? null, [forecastV2Projection]);
-  const forecastModelInputs = useMemo(() => {
-    if (!forecastV2Settings) {
-      return null;
-    }
-    const lookback = forecastV2Settings.calibration_lookback_months;
-    const threshold = formatCad.format(forecastV2Settings.calibration_min_activity_cad);
-    const used = forecastV2Projection?.training_months_used;
-    const dropped = forecastV2Projection?.training_months_dropped_low_activity;
-    const startMonth = forecastV2Projection?.training_window_start_month;
-    const endMonth = forecastV2Projection?.training_window_end_month;
-    if (typeof used === "number" && typeof dropped === "number" && startMonth && endMonth) {
-      return `Model inputs: last ${lookback} completed months; months below ${threshold} income and expense are excluded. Using ${used} months (${startMonth} to ${endMonth}), dropped ${dropped} low-activity months.`;
-    }
-    return `Model inputs: last ${lookback} completed months; months below ${threshold} income and expense are excluded.`;
-  }, [forecastV2Projection, forecastV2Settings, formatCad]);
-
-  const activeProjection = useMemo(() => {
-    if (forecastProjectionPoints.length === 0) {
-      return null;
-    }
-    if (hoveredProjectionMonth) {
-      const hovered = forecastProjectionByMonth.get(hoveredProjectionMonth);
-      if (hovered) {
-        return hovered;
-      }
-    }
-    if (activeProjectionMonth) {
-      const selected = forecastProjectionByMonth.get(activeProjectionMonth);
-      if (selected) {
-        return selected;
-      }
-    }
-    return forecastProjectionPoints[0];
-  }, [activeProjectionMonth, forecastProjectionByMonth, forecastProjectionPoints, hoveredProjectionMonth]);
-
-  const activeProjectionSavingsGross = useMemo(
-    () => (activeProjection ? activeProjection.income_cad - activeProjection.expenses_cad : null),
-    [activeProjection]
-  );
-  const activeProjectionExpenseRate = useMemo(() => {
-    if (!activeProjection || activeProjection.income_cad <= 0) {
-      return null;
-    }
-    return activeProjection.expenses_cad / activeProjection.income_cad;
-  }, [activeProjection]);
-  const activeProjectionSavingsRate = useMemo(() => {
-    if (!activeProjection || activeProjection.income_cad <= 0 || activeProjectionSavingsGross === null) {
-      return null;
-    }
-    return activeProjectionSavingsGross / activeProjection.income_cad;
-  }, [activeProjection, activeProjectionSavingsGross]);
-
-  function setDraftNumericField(
-    key:
-      | "default_horizon_months"
-      | "starting_cash_fixed_cad"
-      | "income_growth_annual_pct"
-      | "expense_growth_annual_pct"
-      | "monthly_investing_cad"
-      | "calibration_lookback_months"
-      | "calibration_min_activity_cad",
-    value: string
-  ) {
-    setForecastV2Dirty(true);
-    const parsed = parseNumberInput(value);
-    let nextValue = parsed;
-    if (key === "default_horizon_months" || key === "calibration_lookback_months") {
-      nextValue = Math.max(1, Math.min(24, Math.round(parsed)));
-    }
-    if (key === "calibration_min_activity_cad") {
-      nextValue = Math.max(0, parsed);
-    }
-    setForecastV2Draft((current) => ({
-      ...current,
-      [key]: nextValue,
-    }));
-  }
-
-  function setDraftScenarioValue(
-    scenarioKey: ForecastScenarioKey,
-    field: "income_multiplier" | "expense_multiplier" | "investing_multiplier",
-    value: string
-  ) {
-    const parsed = parseNumberInput(value);
-    const safeValue = parsed > 0 ? parsed : 0.01;
-    setForecastV2Dirty(true);
-    setForecastV2Draft((current) => ({
-      ...current,
-      scenarios: current.scenarios.map((scenario) =>
-        scenario.scenario_key === scenarioKey
-          ? {
-              ...scenario,
-              [field]: safeValue,
-            }
-          : scenario
-      ),
-    }));
-  }
-
-  function addForecastEvent() {
-    const month = forecastProjectionPoints[0]?.month ?? monthKeyFromDate(new Date());
-    setForecastV2Dirty(true);
-    setForecastV2Draft((current) => ({
-      ...current,
-      events: [
-        ...current.events,
-        {
-          month,
-          event_type: "expense",
-          amount_cad: 0,
-          label: "New one-time event",
-          is_enabled: true,
-        },
-      ],
-    }));
-  }
-
-  function updateForecastEvent(
-    index: number,
-    updates: Partial<{
-      month: string;
-      event_type: "income" | "expense" | "investing";
-      amount_cad: number;
-      label: string;
-      is_enabled: boolean;
-    }>
-  ) {
-    setForecastV2Dirty(true);
-    setForecastV2Draft((current) => ({
-      ...current,
-      events: current.events.map((event, eventIndex) =>
-        eventIndex === index
-          ? {
-              ...event,
-              ...updates,
-            }
-          : event
-      ),
-    }));
-  }
-
-  function removeForecastEvent(index: number) {
-    setForecastV2Dirty(true);
-    setForecastV2Draft((current) => ({
-      ...current,
-      events: current.events.filter((_, eventIndex) => eventIndex !== index),
-    }));
-  }
-
-  async function saveForecastSettings() {
-    setForecastV2Saving(true);
-    setError(null);
-    try {
-      const savedSettings = await api.putForecastV2Settings(forecastV2Draft);
-      const [projection, compare] = await Promise.all([
-        api.getForecastV2Projection({
-          scenario: forecastV2Scenario,
-          months: savedSettings.default_horizon_months,
-        }),
-        api.getForecastV2Compare({ months: savedSettings.default_horizon_months }),
-      ]);
-      setForecastV2Settings(savedSettings);
-      setForecastV2Draft(savedSettings);
-      setForecastV2Projection(projection);
-      setActiveProjectionMonth(projection.points[0]?.month ?? null);
-      setHoveredProjectionMonth(null);
-      setForecastV2Compare(compare);
-      setForecastV2Dirty(false);
-      setLastUpdated(new Date());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save forecast settings");
-    } finally {
-      setForecastV2Saving(false);
-    }
-  }
 
   function renderTransactionList(
     rows: Array<{ posting_date: string; payee: string; narration: string; amount_cad: number }>
@@ -1115,1031 +968,98 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
   }
 
   function renderOverviewTab() {
-    const isWide = window.width >= 900;
-    const cardWidth = isWide ? "49%" : "100%";
-    const kpis = [
-      { label: "Latest Net Worth", value: formatCad.format(latestNetWorth) },
-      { label: "Avg Monthly Expenses", value: formatCad.format(avgMonthlyExpense) },
-      { label: "Avg Monthly Income", value: formatCad.format(avgMonthlyIncome) },
-      { label: "Avg Monthly Net Savings", value: formatCad.format(avgMonthlyNetSavings) },
-      {
-        label: "Next Forecast",
-        value: nextForecast ? `${nextForecast.month}: ${formatCad.format(nextForecast.expenses_cad)}` : "Unavailable",
-      },
-    ];
-
     return (
-      <View style={{ gap: 16 }}>
-        <Card theme={theme} raised style={{ gap: theme.spacing.md }}>
-          <SectionHeader
-            theme={theme}
-            title="Overview Snapshot"
-            subtitle="Completed-month averages with forecast context."
-          />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm }}>
-            {kpis.map((kpi) => (
-              <View key={kpi.label} style={{ width: cardWidth }}>
-                <KpiPill theme={theme} label={kpi.label} value={kpi.value} />
-              </View>
-            ))}
-          </View>
-        </Card>
-      </View>
+      <OverviewScreen
+        theme={theme}
+        windowWidth={window.width}
+        latestNetWorth={latestNetWorth}
+        avgMonthlyExpense={avgMonthlyExpense}
+        avgMonthlyIncome={avgMonthlyIncome}
+        avgMonthlyNetSavings={avgMonthlyNetSavings}
+        formatCad={formatCad}
+        resolveDisplayName={resolveDisplayName}
+        onOpenExpenses={() => {
+          setActiveTab("expenses");
+        }}
+      />
     );
   }
 
   function renderIncomeTab() {
     return (
-      <View style={{ gap: 16 }}>
-        <Card theme={theme} raised>
-          <SectionHeader
-            theme={theme}
-            title="Monthly Income"
-            subtitle="Click a bar to drill into categories. Hover to preview top contributors."
-          />
-          <BarSeries
-            points={incomeByMonth}
-            color={theme.semantic.income}
-            theme={theme}
-            selectedX={selectedIncomeMonth}
-            valueFormatter={(point) => `${point.x}: ${formatCad.format(point.y)}`}
-            onSelectPoint={(point) => {
-              setSelectedIncomeMonth(point.x);
-            }}
-            onHoverPoint={(point) => {
-              setHoveredIncomeMonth(point?.x ?? null);
-            }}
-          />
-          {incomeHoverSummary ? (
-            <Text
-              style={{
-                marginTop: theme.spacing.sm,
-                color: theme.colors.textSecondary,
-                fontFamily: theme.typography.familyBody,
-              }}
-            >
-              Hover summary: {incomeHoverSummary}
-            </Text>
-          ) : null}
-          <Text
-            style={{
-              marginTop: theme.spacing.sm,
-              color: theme.colors.textMuted,
-              fontFamily: theme.typography.familyBody,
-            }}
-          >
-            Months: {incomeByMonth.length}
-          </Text>
-        </Card>
-
-        <Card theme={theme} raised>
-          <SectionHeader
-            theme={theme}
-            title={`Income Drilldown Pie (${selectedIncomeMonth ?? "N/A"})`}
-            subtitle="Hover a slice to preview top 3 transactions. Click a slice for transaction details."
-          />
-
-          {incomeDrilldownLoading ? (
-            <ActivityIndicator />
-          ) : incomeDrilldownError ? (
-            <Text style={{ color: theme.colors.danger, fontFamily: theme.typography.familyBody }}>
-              Drilldown error: {incomeDrilldownError}
-            </Text>
-          ) : incomeDrilldownCategories.length === 0 ? (
-            <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-              No drilldown categories for this month.
-            </Text>
-          ) : (
-            <View style={{ gap: 8 }}>
-              <PieSeries
-                points={incomeDrilldownPiePoints}
-                theme={theme}
-                selectedX={selectedIncomeDrilldown?.category ?? null}
-                valueFormatter={(point) => `${point.x}: ${formatCad.format(point.y)}`}
-                onSelectPoint={(point) => {
-                  setSelectedIncomeDrilldownCategory(point.x);
-                }}
-                onHoverPoint={(point) => {
-                  setHoveredIncomeDrilldownCategory(point?.x ?? null);
-                }}
-              />
-              {hoveredIncomeDrilldownSummary ? (
-                <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-                  Hover top 3: {hoveredIncomeDrilldownSummary}
-                </Text>
-              ) : null}
-              {selectedIncomeDrilldown ? (
-                <View style={{ marginTop: 4, gap: 6 }}>
-                  <Text
-                    style={{
-                      color: theme.colors.textPrimary,
-                      fontFamily: theme.typography.familyHeading,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Selected: {selectedIncomeDrilldown.category} ({formatCad.format(selectedIncomeDrilldown.amount_cad)})
-                  </Text>
-                  {renderTransactionList(selectedIncomeDrilldown.transactions)}
-                </View>
-              ) : null}
-            </View>
-          )}
-        </Card>
-      </View>
+      <IncomeScreen
+        theme={theme}
+        loading={loading}
+        incomeByMonth={incomeByMonth}
+        selectedIncomeMonth={selectedIncomeMonth}
+        incomeSelectedSummary={incomeSelectedSummary}
+        incomeHoverSummary={incomeHoverSummary}
+        formatCad={formatCad}
+        incomeDrilldownLoading={incomeDrilldownLoading}
+        incomeDrilldownError={incomeDrilldownError}
+        incomeDrilldownCategories={incomeDrilldownCategories}
+        incomeDrilldownPiePoints={incomeDrilldownPiePoints}
+        selectedIncomeDrilldown={selectedIncomeDrilldown}
+        hoveredIncomeDrilldownSummary={hoveredIncomeDrilldownSummary}
+        setSelectedIncomeMonth={setSelectedIncomeMonth}
+        setHoveredIncomeMonth={setHoveredIncomeMonth}
+        setSelectedIncomeDrilldownCategory={setSelectedIncomeDrilldownCategory}
+        setHoveredIncomeDrilldownCategory={setHoveredIncomeDrilldownCategory}
+        resolveDisplayName={resolveDisplayName}
+        renderTransactionList={renderTransactionList}
+      />
     );
   }
 
   function renderExpensesTab() {
     return (
-      <View style={{ gap: 16 }}>
-        <Card theme={theme} raised>
-          <SectionHeader
-            theme={theme}
-            title="Monthly Spending"
-            subtitle="Click a bar to drill into categories. Hover to preview top contributors."
-          />
-          <BarSeries
-            points={spendingByMonth}
-            color={theme.semantic.expenses}
-            theme={theme}
-            selectedX={selectedSpendingMonth}
-            valueFormatter={(point) => `${point.x}: ${formatCad.format(point.y)}`}
-            onSelectPoint={(point) => {
-              setSelectedSpendingMonth(point.x);
-            }}
-            onHoverPoint={(point) => {
-              setHoveredSpendingMonth(point?.x ?? null);
-            }}
-          />
-          {spendingHoverSummary ? (
-            <Text
-              style={{
-                marginTop: theme.spacing.sm,
-                color: theme.colors.textSecondary,
-                fontFamily: theme.typography.familyBody,
-              }}
-            >
-              Hover summary: {spendingHoverSummary}
-            </Text>
-          ) : null}
-          <Text
-            style={{
-              marginTop: theme.spacing.sm,
-              color: theme.colors.textMuted,
-              fontFamily: theme.typography.familyBody,
-            }}
-          >
-            Months: {spendingByMonth.length}
-          </Text>
-        </Card>
-
-        <Card theme={theme} raised>
-          <SectionHeader
-            theme={theme}
-            title="Expense Category Trends"
-            subtitle="Monthly CAD trend by category. Toggle categories below."
-          />
-          <MultiLineSeries
-            series={visibleExpenseTrendSeries}
-            theme={theme}
-            emptyText={expenseTrendSeries.length === 0 ? "No category trend data in this range." : "No categories selected"}
-            onHoverMonth={setHoveredExpenseTrendMonth}
-            valueFormatter={(value) => formatCad.format(value)}
-          />
-          {expenseTrendHoverSummary ? (
-            <Text style={{ marginTop: theme.spacing.sm, color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-              Hover summary: {expenseTrendHoverSummary}
-            </Text>
-          ) : null}
-
-          <View style={{ marginTop: theme.spacing.sm, flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm }}>
-            <Pressable
-              onPress={() => {
-                setVisibleExpenseTrendCategories(defaultVisibleExpenseTrendCategories);
-              }}
-              style={{
-                borderRadius: theme.radius.md,
-                paddingVertical: theme.spacing.sm,
-                paddingHorizontal: theme.spacing.md,
-                backgroundColor: theme.colors.chipIdleBg,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-              }}
-            >
-              <Text style={{ color: theme.colors.chipIdleText, fontFamily: theme.typography.familyBody }}>Show top 6</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setVisibleExpenseTrendCategories(expenseTrendSeries.map((series) => series.id));
-              }}
-              style={{
-                borderRadius: theme.radius.md,
-                paddingVertical: theme.spacing.sm,
-                paddingHorizontal: theme.spacing.md,
-                backgroundColor: theme.colors.chipIdleBg,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-              }}
-            >
-              <Text style={{ color: theme.colors.chipIdleText, fontFamily: theme.typography.familyBody }}>Show all</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setVisibleExpenseTrendCategories([]);
-              }}
-              style={{
-                borderRadius: theme.radius.md,
-                paddingVertical: theme.spacing.sm,
-                paddingHorizontal: theme.spacing.md,
-                backgroundColor: theme.colors.chipIdleBg,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-              }}
-            >
-              <Text style={{ color: theme.colors.chipIdleText, fontFamily: theme.typography.familyBody }}>Hide all</Text>
-            </Pressable>
-          </View>
-
-          {expenseTrendSeries.length > 0 ? (
-            <View style={{ marginTop: theme.spacing.sm, flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm }}>
-              {expenseTrendSeries.map((series) => {
-                const active = visibleExpenseTrendCategorySet.has(series.id);
-                return (
-                  <Pressable
-                    key={`expense-trend-chip-${series.id}`}
-                    onPress={() => {
-                      setVisibleExpenseTrendCategories((current) => {
-                        if (current.includes(series.id)) {
-                          return current.filter((category) => category !== series.id);
-                        }
-                        return [...current, series.id];
-                      });
-                    }}
-                    style={{
-                      borderRadius: theme.radius.md,
-                      paddingVertical: theme.spacing.sm,
-                      paddingHorizontal: theme.spacing.md,
-                      borderWidth: 1,
-                      borderColor: active ? series.color : theme.colors.border,
-                      backgroundColor: active ? `${series.color}33` : theme.colors.chipIdleBg,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        color: active ? theme.colors.textPrimary : theme.colors.chipIdleText,
-                        fontFamily: theme.typography.familyBody,
-                      }}
-                    >
-                      {series.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
-        </Card>
-
-        <Card theme={theme} raised>
-          <SectionHeader
-            theme={theme}
-            title={`Spending Drilldown Pie (${selectedSpendingMonth ?? "N/A"})`}
-            subtitle="Hover a slice to preview top 3 transactions. Click a slice for transaction details."
-          />
-
-          {spendingDrilldownLoading ? (
-            <ActivityIndicator />
-          ) : spendingDrilldownError ? (
-            <Text style={{ color: theme.colors.danger, fontFamily: theme.typography.familyBody }}>
-              Drilldown error: {spendingDrilldownError}
-            </Text>
-          ) : spendingDrilldownCategories.length === 0 ? (
-            <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-              No drilldown categories for this month.
-            </Text>
-          ) : (
-            <View style={{ gap: 8 }}>
-              <PieSeries
-                points={spendingDrilldownPiePoints}
-                theme={theme}
-                selectedX={selectedSpendingDrilldown?.category ?? null}
-                valueFormatter={(point) => `${point.x}: ${formatCad.format(point.y)}`}
-                onSelectPoint={(point) => {
-                  setSelectedSpendingDrilldownCategory(point.x);
-                }}
-                onHoverPoint={(point) => {
-                  setHoveredSpendingDrilldownCategory(point?.x ?? null);
-                }}
-              />
-              {hoveredSpendingDrilldownSummary ? (
-                <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-                  Hover top 3: {hoveredSpendingDrilldownSummary}
-                </Text>
-              ) : null}
-              {selectedSpendingDrilldown ? (
-                <View style={{ marginTop: 4, gap: 6 }}>
-                  <Text
-                    style={{
-                      color: theme.colors.textPrimary,
-                      fontFamily: theme.typography.familyHeading,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Selected: {selectedSpendingDrilldown.category} ({formatCad.format(selectedSpendingDrilldown.amount_cad)})
-                  </Text>
-                  {renderTransactionList(selectedSpendingDrilldown.transactions)}
-                </View>
-              ) : null}
-            </View>
-          )}
-        </Card>
-      </View>
+      <ExpensesScreen
+        theme={theme}
+        loading={loading}
+        spendingByMonth={spendingByMonth}
+        selectedSpendingMonth={selectedSpendingMonth}
+        spendingSelectedSummary={spendingSelectedSummary}
+        spendingHoverSummary={spendingHoverSummary}
+        setSelectedSpendingMonth={setSelectedSpendingMonth}
+        setHoveredSpendingMonth={setHoveredSpendingMonth}
+        expenseTrendSeries={expenseTrendSeries}
+        visibleExpenseTrendSeries={visibleExpenseTrendSeries}
+        selectedExpenseTrendMonth={selectedExpenseTrendMonth}
+        setSelectedExpenseTrendMonth={setSelectedExpenseTrendMonth}
+        setHoveredExpenseTrendMonth={setHoveredExpenseTrendMonth}
+        expenseTrendSelectedSummary={expenseTrendSelectedSummary}
+        expenseTrendHoverSummary={expenseTrendHoverSummary}
+        defaultVisibleExpenseTrendCategories={defaultVisibleExpenseTrendCategories}
+        setVisibleExpenseTrendCategories={setVisibleExpenseTrendCategories}
+        visibleExpenseTrendCategorySet={visibleExpenseTrendCategorySet}
+        spendingDrilldownLoading={spendingDrilldownLoading}
+        spendingDrilldownError={spendingDrilldownError}
+        spendingDrilldownCategories={spendingDrilldownCategories}
+        spendingDrilldownPiePoints={spendingDrilldownPiePoints}
+        selectedSpendingDrilldown={selectedSpendingDrilldown}
+        hoveredSpendingDrilldownSummary={hoveredSpendingDrilldownSummary}
+        setSelectedSpendingDrilldownCategory={setSelectedSpendingDrilldownCategory}
+        setHoveredSpendingDrilldownCategory={setHoveredSpendingDrilldownCategory}
+        formatCad={formatCad}
+        resolveDisplayName={resolveDisplayName}
+        renderTransactionList={renderTransactionList}
+      />
     );
   }
 
   function renderSavingsTab() {
     return (
-      <View style={{ gap: 16 }}>
-        <Card theme={theme} raised>
-          <SectionHeader theme={theme} title="Net Savings by Month" />
-          <LineSeries
-            points={netSavingsSeries}
-            color={theme.semantic.savings}
-            fillColor={`${theme.semantic.savings}2b`}
-            theme={theme}
-            valueFormatter={(point) => `${point.x}: ${formatCad.format(point.y)}`}
-          />
-          <Text style={{ marginTop: 8, color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-            Net savings = income - expenses (paired reimbursements excluded).
-          </Text>
-        </Card>
-
-        <Card theme={theme} raised>
-          <SectionHeader theme={theme} title="Savings Rate by Month" />
-          <LineSeries
-            points={savingsRateSeries}
-            color={theme.semantic.income}
-            fillColor={`${theme.semantic.income}2b`}
-            theme={theme}
-            valueFormatter={(point) => `${point.x}: ${point.y.toFixed(1)}%`}
-          />
-          <Text style={{ marginTop: 8, color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-            Savings rate = net / income when income {" > "} 0; otherwise N/A.
-          </Text>
-
-          <View style={{ marginTop: 8, gap: 4 }}>
-            {cashflow.map((point) => (
-              <Text
-                key={`cashflow-${point.month}`}
-                style={{ color: theme.colors.textMuted, fontFamily: theme.typography.familyBody }}
-              >
-                {point.month}: income {formatCad.format(point.income_cad)} | expenses {formatCad.format(point.expenses_cad)} |
-                net {formatCad.format(point.net_savings_cad)} | rate{" "}
-                {point.savings_rate === null ? "N/A" : formatPercent.format(point.savings_rate)}
-              </Text>
-            ))}
-          </View>
-        </Card>
-      </View>
-    );
-  }
-
-  function renderForecastingTab() {
-    const labelStyle = {
-      color: theme.colors.textSecondary,
-      fontFamily: theme.typography.familyBody,
-      fontSize: theme.typography.bodySize,
-    } as const;
-    const valueStyle = {
-      color: theme.colors.textPrimary,
-      fontFamily: theme.typography.familyMono,
-      fontSize: theme.typography.bodySize,
-    } as const;
-    const inputStyle = {
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      borderRadius: theme.radius.md,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: theme.spacing.sm,
-      color: theme.colors.textPrimary,
-      fontFamily: theme.typography.familyBody,
-      backgroundColor: theme.colors.surfaceElevated,
-    } as const;
-
-    if (!forecastV2Settings) {
-      return (
-        <Card theme={theme}>
-          <Text style={labelStyle}>Forecast settings are loading.</Text>
-        </Card>
-      );
-    }
-
-    function renderForecastSummary() {
-      const scenarioOptions = [
-        { key: "base" as const, label: "Base" },
-        { key: "conservative" as const, label: "Conservative" },
-        { key: "optimistic" as const, label: "Optimistic" },
-      ];
-      return (
-        <Card theme={theme} raised style={{ gap: theme.spacing.md }}>
-          <SectionHeader theme={theme} title="Scenario" subtitle="Choose a planning posture, then review key outcomes." />
-          <SegmentedControl
-            theme={theme}
-            value={forecastV2Scenario}
-            onChange={setForecastV2Scenario}
-            options={scenarioOptions}
-          />
-
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm }}>
-            <View style={{ minWidth: 180, flex: 1 }}>
-              <KpiPill
-                theme={theme}
-                label="Next Month Expense"
-                value={forecastNextExpenses === null ? "N/A" : formatCad.format(forecastNextExpenses)}
-              />
-            </View>
-            <View style={{ minWidth: 180, flex: 1 }}>
-              <KpiPill theme={theme} label="Runway Month" value={forecastRunwayMonth ?? "None in horizon"} />
-            </View>
-            <View style={{ minWidth: 180, flex: 1 }}>
-              <KpiPill
-                theme={theme}
-                label="Horizon Ending Cash"
-                value={forecastHorizonEndingCash === null ? "N/A" : formatCad.format(forecastHorizonEndingCash)}
-              />
-            </View>
-          </View>
-
-          <Text style={labelStyle}>
-            Breakdown uses selected month projection; advanced diagnostics are available below.
-          </Text>
-          {forecastModelInputs ? <Text style={labelStyle}>{forecastModelInputs}</Text> : null}
-        </Card>
-      );
-    }
-
-    function renderProjectionChart() {
-      return (
-        <Card theme={theme} raised style={{ gap: theme.spacing.sm }}>
-          <SectionHeader
-            theme={theme}
-            title={`Cash Projection (${forecastV2Projection?.months ?? forecastV2Draft.default_horizon_months} months)`}
-            subtitle="Hover or tap a month to inspect the breakdown."
-          />
-          <LineSeries
-            points={forecastEndingCashSeries}
-            color={theme.semantic.forecasting}
-            fillColor={`${theme.semantic.forecasting}29`}
-            theme={theme}
-            valueFormatter={(point) => {
-              const row = forecastProjectionByMonth.get(point.x);
-              if (!row) return `${point.x}: ${formatCad.format(point.y)}`;
-              return `${point.x}: ending ${formatCad.format(row.ending_cash_cad)}`;
-            }}
-            onHoverPoint={(point) => {
-              setHoveredProjectionMonth(point?.x ?? null);
-              if (point) {
-                setActiveProjectionMonth(point.x);
-              }
-            }}
-            onSelectPoint={(point) => {
-              setActiveProjectionMonth(point.x);
-            }}
-          />
-        </Card>
-      );
-    }
-
-    function renderProjectionBreakdown() {
-      if (!activeProjection || activeProjectionSavingsGross === null) {
-        return (
-          <Card theme={theme} raised>
-            <Text style={labelStyle}>Projection unavailable.</Text>
-          </Card>
-        );
-      }
-
-      return (
-        <Card theme={theme} raised style={{ gap: theme.spacing.sm }}>
-          <SectionHeader theme={theme} title={`Breakdown for ${activeProjection.month}`} />
-          <View style={{ gap: theme.spacing.xs }}>
-            <Text style={labelStyle}>
-              Income: <Text style={valueStyle}>{formatCad.format(activeProjection.income_cad)}</Text>
-            </Text>
-            <Text style={labelStyle}>
-              Expense: <Text style={valueStyle}>{formatCad.format(activeProjection.expenses_cad)}</Text>
-            </Text>
-            <Text style={labelStyle}>
-              Savings: <Text style={valueStyle}>{formatCad.format(activeProjectionSavingsGross)}</Text>
-            </Text>
-            <Text style={labelStyle}>
-              Investing transfer: <Text style={valueStyle}>{formatCad.format(activeProjection.investing_cad)}</Text>
-            </Text>
-            <Text style={labelStyle}>
-              Net after investing: <Text style={valueStyle}>{formatCad.format(activeProjection.net_cad)}</Text>
-            </Text>
-            <Text style={labelStyle}>
-              Ending cash: <Text style={valueStyle}>{formatCad.format(activeProjection.ending_cash_cad)}</Text>
-            </Text>
-          </View>
-          <Text style={labelStyle}>
-            Expense rate: {activeProjectionExpenseRate === null ? "N/A" : formatPercent.format(activeProjectionExpenseRate)}{" "}
-            | Savings rate: {activeProjectionSavingsRate === null ? "N/A" : formatPercent.format(activeProjectionSavingsRate)}
-          </Text>
-        </Card>
-      );
-    }
-
-    function renderAdvancedControlsAccordion() {
-      const startingCashModeOptions = [
-        { key: "fixed" as const, label: "Fixed" },
-        { key: "from_accounts" as const, label: "From Accounts" },
-      ];
-      return (
-        <Card theme={theme} style={{ gap: theme.spacing.md }}>
-          <Pressable
-            onPress={() => {
-              setAdvancedControlsOpen((current) => !current);
-            }}
-            style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
-          >
-            <Text
-              style={{
-                color: theme.colors.textPrimary,
-                fontFamily: theme.typography.familyHeading,
-                fontSize: theme.typography.headingSize,
-              }}
-            >
-              Advanced Controls
-            </Text>
-            <Text style={labelStyle}>{advancedControlsOpen ? "Hide" : "Show"}</Text>
-          </Pressable>
-
-          {!advancedControlsOpen ? null : (
-            <>
-              <View style={{ gap: theme.spacing.sm }}>
-                <SectionHeader theme={theme} title="Settings" />
-                <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
-                  <View style={{ minWidth: 180, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Horizon (months)</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.default_horizon_months)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("default_horizon_months", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-                  <View style={{ minWidth: 180, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Calibration lookback (months)</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.calibration_lookback_months)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("calibration_lookback_months", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-                  <View style={{ minWidth: 220, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Low-activity threshold (CAD)</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.calibration_min_activity_cad)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("calibration_min_activity_cad", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-
-                  <View style={{ minWidth: 220, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Starting cash mode</Text>
-                    <SegmentedControl
-                      theme={theme}
-                      value={forecastV2Draft.starting_cash_mode}
-                      options={startingCashModeOptions}
-                      onChange={(value) => {
-                        setForecastV2Dirty(true);
-                        setForecastV2Draft((current) => ({ ...current, starting_cash_mode: value }));
-                      }}
-                    />
-                  </View>
-                </View>
-
-                <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
-                  <View style={{ minWidth: 200, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Starting cash fixed (CAD)</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.starting_cash_fixed_cad)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("starting_cash_fixed_cad", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-                  <View style={{ minWidth: 320, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Starting cash account regex</Text>
-                    <TextInput
-                      value={forecastV2Draft.starting_cash_account_regex}
-                      onChangeText={(value) => {
-                        setForecastV2Dirty(true);
-                        setForecastV2Draft((current) => ({ ...current, starting_cash_account_regex: value }));
-                      }}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      style={inputStyle}
-                    />
-                  </View>
-                </View>
-
-                <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
-                  <View style={{ minWidth: 200, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Income growth annual %</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.income_growth_annual_pct)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("income_growth_annual_pct", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-                  <View style={{ minWidth: 200, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Expense growth annual %</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.expense_growth_annual_pct)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("expense_growth_annual_pct", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-                  <View style={{ minWidth: 200, flex: 1, gap: theme.spacing.xs }}>
-                    <Text style={labelStyle}>Monthly investing (CAD)</Text>
-                    <TextInput
-                      value={String(forecastV2Draft.monthly_investing_cad)}
-                      onChangeText={(value) => {
-                        setDraftNumericField("monthly_investing_cad", value);
-                      }}
-                      keyboardType="numeric"
-                      style={inputStyle}
-                    />
-                  </View>
-                </View>
-
-                <Text
-                  style={{
-                    marginTop: theme.spacing.xs,
-                    color: theme.colors.textPrimary,
-                    fontFamily: theme.typography.familyHeading,
-                    fontSize: theme.typography.headingSize,
-                  }}
-                >
-                  Scenario multipliers
-                </Text>
-                {(["base", "conservative", "optimistic"] as const).map((scenarioKey) => {
-                  const scenario = forecastV2Draft.scenarios.find((item) => item.scenario_key === scenarioKey);
-                  if (!scenario) return null;
-                  return (
-                    <View
-                      key={`scenario-${scenarioKey}`}
-                      style={{
-                        borderWidth: 1,
-                        borderColor: theme.colors.border,
-                        borderRadius: theme.radius.md,
-                        padding: theme.spacing.md,
-                        gap: theme.spacing.sm,
-                        backgroundColor: theme.colors.backgroundAccent,
-                      }}
-                    >
-                      <Text style={{ ...valueStyle, textTransform: "capitalize" }}>{scenarioKey}</Text>
-                      <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
-                        <View style={{ minWidth: 140, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Income x</Text>
-                          <TextInput
-                            value={String(scenario.income_multiplier)}
-                            onChangeText={(value) => {
-                              setDraftScenarioValue(scenarioKey, "income_multiplier", value);
-                            }}
-                            keyboardType="numeric"
-                            style={inputStyle}
-                          />
-                        </View>
-                        <View style={{ minWidth: 140, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Expenses x</Text>
-                          <TextInput
-                            value={String(scenario.expense_multiplier)}
-                            onChangeText={(value) => {
-                              setDraftScenarioValue(scenarioKey, "expense_multiplier", value);
-                            }}
-                            keyboardType="numeric"
-                            style={inputStyle}
-                          />
-                        </View>
-                        <View style={{ minWidth: 140, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Investing x</Text>
-                          <TextInput
-                            value={String(scenario.investing_multiplier)}
-                            onChangeText={(value) => {
-                              setDraftScenarioValue(scenarioKey, "investing_multiplier", value);
-                            }}
-                            keyboardType="numeric"
-                            style={inputStyle}
-                          />
-                        </View>
-                      </View>
-                    </View>
-                  );
-                })}
-
-                <Pressable
-                  onPress={() => {
-                    void saveForecastSettings();
-                  }}
-                  disabled={forecastV2Saving || !forecastV2Dirty}
-                  style={{
-                    marginTop: theme.spacing.xs,
-                    backgroundColor:
-                      forecastV2Saving || !forecastV2Dirty ? theme.colors.textMuted : theme.colors.accentSecondary,
-                    borderRadius: theme.radius.md,
-                    paddingVertical: theme.spacing.sm,
-                    paddingHorizontal: theme.spacing.md,
-                    alignSelf: "flex-start",
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: theme.colors.chipActiveText,
-                      fontFamily: theme.typography.familyBody,
-                    }}
-                  >
-                    {forecastV2Saving ? "Saving..." : forecastV2Dirty ? "Save settings" : "Settings saved"}
-                  </Text>
-                </Pressable>
-              </View>
-
-              <View style={{ gap: theme.spacing.sm }}>
-                <SectionHeader theme={theme} title="One-time events" />
-                {forecastV2Draft.events.length === 0 ? (
-                  <Text style={labelStyle}>No one-time events configured.</Text>
-                ) : (
-                  forecastV2Draft.events.map((event, index) => (
-                    <View
-                      key={`event-${event.id ?? "new"}-${index}`}
-                      style={{
-                        borderWidth: 1,
-                        borderColor: theme.colors.border,
-                        borderRadius: theme.radius.md,
-                        padding: theme.spacing.md,
-                        gap: theme.spacing.sm,
-                        backgroundColor: theme.colors.backgroundAccent,
-                      }}
-                    >
-                      <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
-                        <View style={{ minWidth: 120, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Month (YYYY-MM)</Text>
-                          <TextInput
-                            value={event.month}
-                            onChangeText={(value) => {
-                              updateForecastEvent(index, { month: value });
-                            }}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            style={inputStyle}
-                          />
-                        </View>
-                        <View style={{ minWidth: 160, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Type</Text>
-                          <View style={{ flexDirection: "row", gap: theme.spacing.xs, flexWrap: "wrap" }}>
-                            {(["income", "expense", "investing"] as const).map((eventType) => {
-                              const active = event.event_type === eventType;
-                              return (
-                                <Pressable
-                                  key={`${eventType}-${index}`}
-                                  onPress={() => {
-                                    updateForecastEvent(index, { event_type: eventType });
-                                  }}
-                                  style={{
-                                    borderRadius: theme.radius.sm,
-                                    paddingVertical: theme.spacing.sm - 2,
-                                    paddingHorizontal: theme.spacing.md - 2,
-                                    backgroundColor: active ? theme.colors.chipActiveBg : theme.colors.chipIdleBg,
-                                  }}
-                                >
-                                  <Text
-                                    style={{
-                                      color: active ? theme.colors.chipActiveText : theme.colors.chipIdleText,
-                                      fontFamily: theme.typography.familyBody,
-                                    }}
-                                  >
-                                    {eventType}
-                                  </Text>
-                                </Pressable>
-                              );
-                            })}
-                          </View>
-                        </View>
-                        <View style={{ minWidth: 140, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Amount (CAD)</Text>
-                          <TextInput
-                            value={String(event.amount_cad)}
-                            onChangeText={(value) => {
-                              updateForecastEvent(index, { amount_cad: parseNumberInput(value) });
-                            }}
-                            keyboardType="numeric"
-                            style={inputStyle}
-                          />
-                        </View>
-                      </View>
-
-                      <View style={{ flexDirection: "row", gap: theme.spacing.sm, flexWrap: "wrap" }}>
-                        <View style={{ minWidth: 240, flex: 1, gap: theme.spacing.xs }}>
-                          <Text style={labelStyle}>Label</Text>
-                          <TextInput
-                            value={event.label}
-                            onChangeText={(value) => {
-                              updateForecastEvent(index, { label: value });
-                            }}
-                            style={inputStyle}
-                          />
-                        </View>
-                        <View style={{ justifyContent: "flex-end", flexDirection: "row", gap: theme.spacing.sm }}>
-                          <Pressable
-                            onPress={() => {
-                              updateForecastEvent(index, { is_enabled: !event.is_enabled });
-                            }}
-                            style={{
-                              borderRadius: theme.radius.md,
-                              paddingVertical: theme.spacing.sm,
-                              paddingHorizontal: theme.spacing.md,
-                              backgroundColor: event.is_enabled ? theme.colors.chipActiveBg : theme.colors.textMuted,
-                              alignSelf: "flex-end",
-                            }}
-                          >
-                            <Text style={{ color: theme.colors.chipActiveText, fontFamily: theme.typography.familyBody }}>
-                              {event.is_enabled ? "Enabled" : "Disabled"}
-                            </Text>
-                          </Pressable>
-                          <Pressable
-                            onPress={() => {
-                              removeForecastEvent(index);
-                            }}
-                            style={{
-                              borderRadius: theme.radius.md,
-                              paddingVertical: theme.spacing.sm,
-                              paddingHorizontal: theme.spacing.md,
-                              backgroundColor: theme.colors.danger,
-                              alignSelf: "flex-end",
-                            }}
-                          >
-                            <Text style={{ color: theme.colors.chipActiveText, fontFamily: theme.typography.familyBody }}>
-                              Remove
-                            </Text>
-                          </Pressable>
-                        </View>
-                      </View>
-                    </View>
-                  ))
-                )}
-                <Pressable
-                  onPress={addForecastEvent}
-                  style={{
-                    marginTop: theme.spacing.xs,
-                    borderRadius: theme.radius.md,
-                    paddingVertical: theme.spacing.sm,
-                    paddingHorizontal: theme.spacing.md,
-                    backgroundColor: theme.colors.chipIdleBg,
-                    alignSelf: "flex-start",
-                  }}
-                >
-                  <Text style={{ color: theme.colors.chipIdleText, fontFamily: theme.typography.familyBody }}>Add event</Text>
-                </Pressable>
-              </View>
-            </>
-          )}
-        </Card>
-      );
-    }
-
-    function renderAdvancedAnalyticsAccordion() {
-      return (
-        <Card theme={theme} style={{ gap: theme.spacing.md }}>
-          <Pressable
-            onPress={() => {
-              setAdvancedAnalyticsOpen((current) => !current);
-            }}
-            style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
-          >
-            <Text
-              style={{
-                color: theme.colors.textPrimary,
-                fontFamily: theme.typography.familyHeading,
-                fontSize: theme.typography.headingSize,
-              }}
-            >
-              Advanced Analytics
-            </Text>
-            <Text style={labelStyle}>{advancedAnalyticsOpen ? "Hide" : "Show"}</Text>
-          </Pressable>
-
-          {!advancedAnalyticsOpen ? null : (
-            <>
-              <View style={{ gap: theme.spacing.sm }}>
-                <SectionHeader theme={theme} title="Confidence band" />
-                <LineSeries
-                  points={forecastUpperBandSeries}
-                  color={theme.colors.textMuted}
-                  fillColor={`${theme.colors.textMuted}29`}
-                  theme={theme}
-                  valueFormatter={(point) => `${point.x}: upper ${formatCad.format(point.y)}`}
-                  height={120}
-                />
-                <LineSeries
-                  points={forecastLowerBandSeries}
-                  color={theme.colors.border}
-                  fillColor={`${theme.colors.border}29`}
-                  theme={theme}
-                  valueFormatter={(point) => `${point.x}: lower ${formatCad.format(point.y)}`}
-                  height={120}
-                />
-              </View>
-
-              <View style={{ gap: theme.spacing.sm }}>
-                <SectionHeader theme={theme} title="Scenario comparison" />
-                {forecastV2Compare ? (
-                  forecastV2Compare.scenarios.map((scenario) => (
-                    <View
-                      key={`compare-${scenario.scenario_key}`}
-                      style={{
-                        borderWidth: 1,
-                        borderColor: scenario.scenario_key === forecastV2Scenario ? theme.colors.accentPrimary : theme.colors.border,
-                        borderRadius: theme.radius.md,
-                        padding: theme.spacing.md,
-                        gap: theme.spacing.xs,
-                        backgroundColor: theme.colors.backgroundAccent,
-                      }}
-                    >
-                      <Text style={{ ...valueStyle, textTransform: "capitalize" }}>{scenario.scenario_key}</Text>
-                      <Text style={labelStyle}>Ending cash: {formatCad.format(scenario.ending_cash_cad)}</Text>
-                      <Text style={labelStyle}>
-                        Net total: {formatCad.format(scenario.net_total_cad)} | Runway: {scenario.runway_month ?? "None"}
-                      </Text>
-                    </View>
-                  ))
-                ) : (
-                  <Text style={labelStyle}>Comparison unavailable.</Text>
-                )}
-              </View>
-
-              <View style={{ gap: theme.spacing.xs }}>
-                <SectionHeader theme={theme} title="Backtest metrics" />
-                {forecastBacktest ? (
-                  <>
-                    <Text style={labelStyle}>
-                      MAE: {formatCad.format(forecastBacktest.mae_cad)} | MAPE: {forecastBacktest.mape_pct.toFixed(1)}%
-                    </Text>
-                    <Text style={labelStyle}>
-                      Bias: {formatCad.format(forecastBacktest.bias_cad)} | Samples: {forecastBacktest.sample_months}
-                    </Text>
-                  </>
-                ) : (
-                  <Text style={labelStyle}>Backtest metrics unavailable.</Text>
-                )}
-                {selectedScenarioSummary ? (
-                  <Text style={labelStyle}>
-                    Scenario ending cash: {formatCad.format(selectedScenarioSummary.ending_cash_cad)}
-                  </Text>
-                ) : null}
-              </View>
-
-              <View style={{ gap: theme.spacing.xs }}>
-                <SectionHeader theme={theme} title="Monthly projection" />
-                {forecastProjectionPoints.map((point) => (
-                  <Text key={`forecast-v2-row-${point.month}`} style={labelStyle}>
-                    {point.month}: income {formatCad.format(point.income_cad)} | expenses {formatCad.format(point.expenses_cad)} |
-                    investing {formatCad.format(point.investing_cad)} | net {formatCad.format(point.net_cad)} | ending{" "}
-                    {formatCad.format(point.ending_cash_cad)} ({formatCad.format(point.lower_ending_cash_cad)} to{" "}
-                    {formatCad.format(point.upper_ending_cash_cad)})
-                  </Text>
-                ))}
-              </View>
-            </>
-          )}
-        </Card>
-      );
-    }
-
-    return (
-      <View style={{ gap: theme.spacing.lg }}>
-        {renderForecastSummary()}
-        {renderProjectionChart()}
-        {renderProjectionBreakdown()}
-        {renderAdvancedControlsAccordion()}
-        {renderAdvancedAnalyticsAccordion()}
-      </View>
+      <SavingsScreen
+        theme={theme}
+        netSavingsSeries={netSavingsSeries}
+        savingsRateSeries={savingsRateSeries}
+        cashflow={cashflow}
+        savingsTableOpen={savingsTableOpen}
+        setSavingsTableOpen={setSavingsTableOpen}
+        formatCad={formatCad}
+        formatPercent={formatPercent}
+        resolveDisplayName={resolveDisplayName}
+      />
     );
   }
 
@@ -2153,15 +1073,42 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
         return renderExpensesTab();
       case "savings":
         return renderSavingsTab();
-      case "forecasting":
-        return renderForecastingTab();
+      case "budget":
+        return (
+          <BudgetScreen
+            theme={theme}
+            formatCad={formatCad}
+            data={budgetSpreadsheet}
+            loading={budgetSpreadsheetLoading}
+            error={budgetSpreadsheetError}
+            onOverrideChange={handleBudgetOverride}
+            year={budgetYear}
+            onYearChange={setBudgetYear}
+            availableAssetAccounts={availableAssetAccounts}
+            onAddSavingsAccount={handleAddSavingsAccount}
+            onRemoveSavingsAccount={handleRemoveSavingsAccount}
+            categoryTypes={categoryTypes}
+            onSetCategoryType={handleSetCategoryType}
+            onRemoveCategoryTypeOverride={handleRemoveCategoryTypeOverride}
+            onHideCategory={handleHideCategory}
+            onUnhideCategory={handleUnhideCategory}
+            resolveDisplayName={resolveDisplayName}
+          />
+        );
       default:
         return null;
     }
   }
 
   return (
-    <ScreenShell theme={theme}>
+    <ScreenShell
+      theme={theme}
+      testID="e2e-dashboard-ready"
+      contentContainerStyle={{
+        padding: compactDensity ? theme.spacing.lg : theme.spacing.xl,
+        gap: compactDensity ? theme.spacing.md : theme.spacing.lg,
+      }}
+    >
       <Card theme={theme} raised style={{ gap: theme.spacing.sm }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: theme.spacing.sm, flexWrap: "wrap" }}>
           <View style={{ gap: theme.spacing.xs }}>
@@ -2175,15 +1122,41 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
               Beancount Companion
             </Text>
             <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-              Local-first net worth, income, spending, savings, and forecasting
+              Monthly check-in dashboard for net worth, cashflow, and budgeting
             </Text>
           </View>
-          <ThemeToggle theme={theme} mode={themeMode} onChange={setThemeMode} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: theme.spacing.sm }}>
+            <Pressable
+              onPress={() => setShowLedgerNames((v) => !v)}
+              style={{
+                borderRadius: theme.radius.md,
+                paddingVertical: theme.spacing.sm,
+                paddingHorizontal: theme.spacing.md,
+                borderWidth: 1,
+                borderColor: showLedgerNames ? theme.colors.accentPrimary : theme.colors.border,
+                backgroundColor: showLedgerNames ? `${theme.colors.accentPrimary}22` : theme.colors.chipIdleBg,
+              }}
+            >
+              <Text style={{ color: showLedgerNames ? theme.colors.accentPrimary : theme.colors.chipIdleText, fontFamily: theme.typography.familyMono, fontSize: 12 }}>{"</>"}</Text>
+            </Pressable>
+            <ThemeToggle theme={theme} mode={themeMode} onChange={setThemeMode} />
+          </View>
         </View>
-        <Text style={{ color: theme.colors.textMuted, fontFamily: theme.typography.familyBody }}>
-          Auto refresh: every {Math.floor(refreshMs / 1000)}s
-          {lastUpdated ? ` | Last update: ${lastUpdated.toLocaleTimeString()}` : ""}
-        </Text>
+        <View style={{ gap: theme.spacing.xs }}>
+          <Text style={{ color: theme.colors.textMuted, fontFamily: theme.typography.familyBody }}>
+            Auto refresh: every {Math.floor(refreshMs / 1000)}s
+            {lastUpdated ? ` | Last update: ${lastUpdated.toLocaleTimeString()}` : ""}
+          </Text>
+          {fromMonth || toMonth ? (
+            <Text style={{ color: theme.colors.textMuted, fontFamily: theme.typography.familyBody }}>
+              Active range: {fromMonth ?? "-"} to {toMonth ?? "-"}
+            </Text>
+          ) : (
+            <Text style={{ color: theme.colors.textMuted, fontFamily: theme.typography.familyBody }}>
+              Active range: All history
+            </Text>
+          )}
+        </View>
       </Card>
 
       {error ? (
@@ -2202,29 +1175,28 @@ export function Dashboard(props: { apiBaseUrl: string; refreshMs?: number }) {
       ) : null}
 
       <Card theme={theme} raised style={{ gap: theme.spacing.md }}>
+        <SectionHeader
+          theme={theme}
+          title="Navigate"
+          subtitle="Pick a period, then choose one area to review in detail."
+        />
         <SectionHeader theme={theme} title="Time Range" />
         <SegmentedControl
           theme={theme}
           value={timeRange}
           onChange={setTimeRange}
           options={RANGE_CONFIG.map((range) => ({ key: range.key, label: range.label }))}
+          ariaLabel="Time range"
+          testIDPrefix="e2e-time-range"
         />
-        {fromMonth || toMonth ? (
-          <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-            Active range: {fromMonth ?? "-"} to {toMonth ?? "-"}
-          </Text>
-        ) : (
-          <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.familyBody }}>
-            Active range: All history
-          </Text>
-        )}
-
-        <SectionHeader theme={theme} title="Tabs" />
+        <SectionHeader theme={theme} title="Views" />
         <SegmentedControl
           theme={theme}
           value={activeTab}
           onChange={setActiveTab}
           options={TAB_CONFIG.map((tab) => ({ key: tab.key, label: tab.label }))}
+          ariaLabel="Dashboard view"
+          testIDPrefix="e2e-view"
         />
       </Card>
 

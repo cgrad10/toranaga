@@ -1,41 +1,60 @@
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import subprocess
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import AsyncIterator
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from .forecast_v2 import build_forecast_v2_compare, build_forecast_v2_projection
 from .repository import (
-    bootstrap_forecast_v2_settings,
+    REQUIRED_INGEST_ANALYTICS_TABLES,
+    add_budget_savings_account,
+    classify_categories,
+    compute_income_estimates,
     create_ledger_seed,
+    delete_budget_override,
     get_ledger_seed,
     get_metadata_value,
     get_last_refresh,
+    hide_budget_category,
     latest_budget_month,
     list_ledger_seeds,
-    read_forecast_v2_settings,
+    missing_ingest_analytics_tables,
+    read_all_asset_accounts,
+    read_annual_income_by_category,
+    read_annual_income_totals,
+    read_annual_spending_actuals,
+    read_budget_overrides,
+    read_budget_savings_accounts,
     read_budgets,
-    read_forecast,
+    read_category_type_overrides,
+    read_hidden_categories,
     read_income,
     read_income_drilldown,
-    read_latest_forecast_run,
     read_monthly_cashflow,
     read_net_worth,
     read_spending,
     read_spending_drilldown,
+    remove_budget_savings_account,
+    remove_category_type_override,
+    set_category_type_override,
     set_ledger_seed_status,
+    unhide_budget_category,
+    upsert_budget_override,
     upsert_metadata_value,
-    write_forecast_v2_settings,
 )
 from .settings import (
+    budget_config_path,
     db_path,
-    forecast_config_path,
     ingest_root,
     periodic_refresh_enabled,
     periodic_refresh_minutes,
@@ -43,8 +62,96 @@ from .settings import (
     refresh_workdir,
 )
 
-app = FastAPI(title="Beancount Companion API", version="0.1.0")
+def _resolve_category_type_overrides() -> dict[str, str]:
+    result: dict[str, str] = {}
+    path = budget_config_path()
+    if path and path.exists():
+        cfg = json.loads(path.read_text())
+        for cat in cfg.get("fixed_categories", []):
+            result[cat] = "fixed"
+        for cat in cfg.get("non_monthly_fixed_categories", []):
+            result[cat] = "non_monthly_fixed"
+    db_overrides = read_category_type_overrides(db_path())
+    result.update(db_overrides)
+    return result
+
+
 _scheduler: BackgroundScheduler | None = None
+
+INGEST_SCHEMA_NOT_READY_CODE = "INGEST_SCHEMA_NOT_READY"
+INGEST_SETUP_HINT = (
+    "Run `npm run setup`, then set `BEANCOUNT_LEDGER_ENTRY` and run "
+    "`cd services/ingest && .venv/bin/python -m ingest.cli refresh`."
+)
+
+NET_WORTH_TABLES = ("net_worth_daily",)
+SPENDING_TABLES = ("spending_monthly",)
+SPENDING_DRILLDOWN_TABLES = ("spending_monthly", "spending_postings")
+INCOME_TABLES = ("income_monthly",)
+INCOME_DRILLDOWN_TABLES = ("income_monthly", "income_postings")
+CASHFLOW_TABLES = ("income_monthly", "spending_monthly")
+BUDGET_TABLES = ("budget_suggestions",)
+BUDGET_SPREADSHEET_TABLES = ("spending_monthly", "income_monthly")
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    global _scheduler
+    if periodic_refresh_enabled():
+        _scheduler = BackgroundScheduler(timezone="UTC")
+        _scheduler.add_job(run_refresh_job, "interval", minutes=periodic_refresh_minutes())
+        _scheduler.start()
+    try:
+        yield
+    finally:
+        if _scheduler:
+            _scheduler.shutdown(wait=False)
+            _scheduler = None
+
+
+app = FastAPI(title="Beancount Companion API", version="0.1.0", lifespan=_lifespan)
+
+
+class IngestSchemaNotReadyError(Exception):
+    def __init__(self, missing_tables: list[str]) -> None:
+        self.missing_tables = missing_tables
+        super().__init__("Ingest analytics schema is not ready")
+
+
+def _ingest_schema_detail(missing_tables: list[str]) -> str:
+    if missing_tables:
+        return (
+            "Ingest analytics schema is not ready. "
+            f"Missing tables: {', '.join(missing_tables)}. {INGEST_SETUP_HINT}"
+        )
+    return f"Ingest analytics schema is not ready. {INGEST_SETUP_HINT}"
+
+
+def _ingest_schema_payload(missing_tables: list[str]) -> dict:
+    return {
+        "detail": _ingest_schema_detail(missing_tables),
+        "code": INGEST_SCHEMA_NOT_READY_CODE,
+        "missing_tables": missing_tables,
+    }
+
+
+def _extract_missing_table_name(error_text: str) -> str | None:
+    marker = "no such table:"
+    lower = error_text.lower()
+    if marker not in lower:
+        return None
+    suffix = error_text[lower.index(marker) + len(marker) :].strip()
+    if not suffix:
+        return None
+    name = suffix.split()[0].strip("\"'`[]")
+    return name or None
+
+
+def _require_ingest_analytics_schema(required_tables: tuple[str, ...]) -> None:
+    missing = missing_ingest_analytics_tables(db_path(), required_tables=required_tables)
+    if missing:
+        raise IngestSchemaNotReadyError(missing)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -54,11 +161,34 @@ app.add_middleware(
         "http://localhost:8081",
         "http://127.0.0.1:8081",
     ],
-    allow_origin_regex=r"^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$",
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(IngestSchemaNotReadyError)
+def handle_ingest_schema_not_ready(
+    _request: Request,
+    exc: IngestSchemaNotReadyError,
+) -> JSONResponse:
+    return JSONResponse(status_code=503, content=_ingest_schema_payload(exc.missing_tables))
+
+
+@app.exception_handler(sqlite3.OperationalError)
+def handle_sqlite_operational_error(
+    _request: Request,
+    exc: sqlite3.OperationalError,
+) -> JSONResponse:
+    message = str(exc)
+    if "no such table:" in message.lower():
+        missing = missing_ingest_analytics_tables(db_path(), required_tables=REQUIRED_INGEST_ANALYTICS_TABLES)
+        missing_table_name = _extract_missing_table_name(message)
+        if missing_table_name and missing_table_name not in missing:
+            missing.append(missing_table_name)
+        return JSONResponse(status_code=503, content=_ingest_schema_payload(sorted(set(missing))))
+    return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
 
 def _run_refresh_subprocess(extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -87,99 +217,6 @@ def _run_refresh_subprocess(extra_env: dict[str, str] | None = None) -> subproce
 
 def run_refresh_job() -> None:
     _run_refresh_subprocess()
-
-
-def _scenario_to_dict(item: dict | object) -> dict:
-    if isinstance(item, dict):
-        return item
-    return {
-        "scenario_key": getattr(item, "scenario_key"),
-        "income_multiplier": getattr(item, "income_multiplier"),
-        "expense_multiplier": getattr(item, "expense_multiplier"),
-        "investing_multiplier": getattr(item, "investing_multiplier"),
-        "updated_at": getattr(item, "updated_at"),
-    }
-
-
-def _event_to_dict(item: dict | object) -> dict:
-    if isinstance(item, dict):
-        return item
-    return {
-        "id": getattr(item, "id"),
-        "month": getattr(item, "month"),
-        "event_type": getattr(item, "event_type"),
-        "amount_cad": getattr(item, "amount_cad"),
-        "label": getattr(item, "label"),
-        "is_enabled": getattr(item, "is_enabled"),
-        "updated_at": getattr(item, "updated_at"),
-    }
-
-
-def _settings_to_dict(settings: object) -> dict:
-    scenarios = [_scenario_to_dict(item) for item in getattr(settings, "scenarios")]
-    events = [_event_to_dict(item) for item in getattr(settings, "events")]
-    return {
-        "base_currency": getattr(settings, "base_currency"),
-        "default_horizon_months": getattr(settings, "default_horizon_months"),
-        "starting_cash_mode": getattr(settings, "starting_cash_mode"),
-        "starting_cash_fixed_cad": getattr(settings, "starting_cash_fixed_cad"),
-        "starting_cash_account_regex": getattr(settings, "starting_cash_account_regex"),
-        "income_growth_annual_pct": getattr(settings, "income_growth_annual_pct"),
-        "expense_growth_annual_pct": getattr(settings, "expense_growth_annual_pct"),
-        "monthly_investing_cad": getattr(settings, "monthly_investing_cad"),
-        "calibration_lookback_months": getattr(settings, "calibration_lookback_months"),
-        "calibration_min_activity_cad": getattr(settings, "calibration_min_activity_cad"),
-        "updated_at": getattr(settings, "updated_at"),
-        "scenarios": scenarios,
-        "events": events,
-    }
-
-
-def _metrics_to_dict(metrics: object) -> dict:
-    return {
-        "mae_cad": getattr(metrics, "mae_cad"),
-        "mape_pct": getattr(metrics, "mape_pct"),
-        "bias_cad": getattr(metrics, "bias_cad"),
-        "sample_months": getattr(metrics, "sample_months"),
-    }
-
-
-def _projection_to_dict(projection: object) -> dict:
-    return {
-        "scenario_key": getattr(projection, "scenario_key"),
-        "months": getattr(projection, "months"),
-        "generated_at": getattr(projection, "generated_at"),
-        "starting_cash_cad": getattr(projection, "starting_cash_cad"),
-        "runway_month": getattr(projection, "runway_month"),
-        "training_months_used": getattr(projection, "training_months_used"),
-        "training_months_dropped_low_activity": getattr(projection, "training_months_dropped_low_activity"),
-        "training_window_start_month": getattr(projection, "training_window_start_month"),
-        "training_window_end_month": getattr(projection, "training_window_end_month"),
-        "backtest_metrics": _metrics_to_dict(getattr(projection, "backtest_metrics")),
-        "points": [point.__dict__ for point in getattr(projection, "points")],
-    }
-
-
-def _compare_to_dict(compare: object) -> dict:
-    scenarios = []
-    for row in getattr(compare, "scenarios"):
-        scenarios.append(
-            {
-                "scenario_key": getattr(row, "scenario_key"),
-                "ending_cash_cad": getattr(row, "ending_cash_cad"),
-                "runway_month": getattr(row, "runway_month"),
-                "total_income_cad": getattr(row, "total_income_cad"),
-                "total_expenses_cad": getattr(row, "total_expenses_cad"),
-                "total_investing_cad": getattr(row, "total_investing_cad"),
-                "net_total_cad": getattr(row, "net_total_cad"),
-                "backtest_metrics": _metrics_to_dict(getattr(row, "backtest_metrics")),
-            }
-        )
-    return {
-        "months": getattr(compare, "months"),
-        "generated_at": getattr(compare, "generated_at"),
-        "scenarios": scenarios,
-    }
 
 
 def _seed_to_dict(seed: object) -> dict:
@@ -252,154 +289,22 @@ def _validate_month_key(month: object) -> str:
     return f"{int(year):04d}-{month_number:02d}"
 
 
-def _validate_forecast_settings_payload(payload: dict) -> dict:
-    allowed_modes = {"fixed", "from_accounts"}
-    allowed_scenarios = ("base", "conservative", "optimistic")
-    allowed_event_types = {"income", "expense", "investing"}
-
-    starting_cash_mode = payload.get("starting_cash_mode")
-    if starting_cash_mode not in allowed_modes:
-        raise HTTPException(status_code=422, detail="starting_cash_mode must be fixed or from_accounts")
-
-    default_horizon = payload.get("default_horizon_months")
-    if not isinstance(default_horizon, int) or default_horizon < 1 or default_horizon > 24:
-        raise HTTPException(status_code=422, detail="default_horizon_months must be an integer between 1 and 24")
-
-    base_currency = payload.get("base_currency")
-    if not isinstance(base_currency, str) or len(base_currency.strip()) < 3:
-        raise HTTPException(status_code=422, detail="base_currency must be a 3-letter currency code")
-
-    starting_cash_regex = payload.get("starting_cash_account_regex")
-    if not isinstance(starting_cash_regex, str):
-        raise HTTPException(status_code=422, detail="starting_cash_account_regex must be a string")
-
-    float_fields = [
-        "starting_cash_fixed_cad",
-        "income_growth_annual_pct",
-        "expense_growth_annual_pct",
-        "monthly_investing_cad",
-        "calibration_min_activity_cad",
-    ]
-    float_values: dict[str, float] = {}
-    for field in float_fields:
-        raw = payload.get(field)
-        if raw is None and field == "calibration_min_activity_cad":
-            float_values[field] = 1000.0
-            continue
-        if not isinstance(raw, (int, float)):
-            raise HTTPException(status_code=422, detail=f"{field} must be numeric")
-        float_values[field] = float(raw)
-    if float_values["calibration_min_activity_cad"] < 0:
-        raise HTTPException(status_code=422, detail="calibration_min_activity_cad must be >= 0")
-
-    calibration_lookback = payload.get("calibration_lookback_months", 12)
-    if not isinstance(calibration_lookback, int) or calibration_lookback < 1 or calibration_lookback > 24:
-        raise HTTPException(status_code=422, detail="calibration_lookback_months must be an integer between 1 and 24")
-
-    scenarios_raw = payload.get("scenarios")
-    if not isinstance(scenarios_raw, list):
-        raise HTTPException(status_code=422, detail="scenarios must be an array")
-
-    scenarios_by_key: dict[str, dict] = {}
-    for item in scenarios_raw:
-        if not isinstance(item, dict):
-            raise HTTPException(status_code=422, detail="scenario entries must be objects")
-        key = item.get("scenario_key")
-        if key not in allowed_scenarios:
-            raise HTTPException(status_code=422, detail="scenario_key must be base, conservative, or optimistic")
-        income_multiplier = item.get("income_multiplier")
-        expense_multiplier = item.get("expense_multiplier")
-        investing_multiplier = item.get("investing_multiplier")
-        for value, name in (
-            (income_multiplier, "income_multiplier"),
-            (expense_multiplier, "expense_multiplier"),
-            (investing_multiplier, "investing_multiplier"),
-        ):
-            if not isinstance(value, (int, float)) or float(value) <= 0:
-                raise HTTPException(status_code=422, detail=f"{name} must be > 0")
-        scenarios_by_key[key] = {
-            "scenario_key": key,
-            "income_multiplier": float(income_multiplier),
-            "expense_multiplier": float(expense_multiplier),
-            "investing_multiplier": float(investing_multiplier),
-        }
-    for key in allowed_scenarios:
-        if key not in scenarios_by_key:
-            raise HTTPException(status_code=422, detail=f"Missing required scenario '{key}'")
-
-    events_raw = payload.get("events", [])
-    if not isinstance(events_raw, list):
-        raise HTTPException(status_code=422, detail="events must be an array")
-    events: list[dict] = []
-    for item in events_raw:
-        if not isinstance(item, dict):
-            raise HTTPException(status_code=422, detail="event entries must be objects")
-        event_type = item.get("event_type")
-        if event_type not in allowed_event_types:
-            raise HTTPException(status_code=422, detail="event_type must be income, expense, or investing")
-        amount_cad = item.get("amount_cad")
-        if not isinstance(amount_cad, (int, float)):
-            raise HTTPException(status_code=422, detail="event amount_cad must be numeric")
-        label = item.get("label")
-        if not isinstance(label, str) or not label.strip():
-            raise HTTPException(status_code=422, detail="event label is required")
-        event = {
-            "month": _validate_month_key(item.get("month")),
-            "event_type": event_type,
-            "amount_cad": float(amount_cad),
-            "label": label.strip(),
-            "is_enabled": bool(item.get("is_enabled", True)),
-        }
-        event_id = item.get("id")
-        if isinstance(event_id, int) and event_id > 0:
-            event["id"] = event_id
-        events.append(event)
-
-    return {
-        "base_currency": base_currency.strip().upper(),
-        "default_horizon_months": default_horizon,
-        "starting_cash_mode": starting_cash_mode,
-        "starting_cash_fixed_cad": float_values["starting_cash_fixed_cad"],
-        "starting_cash_account_regex": starting_cash_regex.strip(),
-        "income_growth_annual_pct": float_values["income_growth_annual_pct"],
-        "expense_growth_annual_pct": float_values["expense_growth_annual_pct"],
-        "monthly_investing_cad": float_values["monthly_investing_cad"],
-        "calibration_lookback_months": calibration_lookback,
-        "calibration_min_activity_cad": float_values["calibration_min_activity_cad"],
-        "scenarios": [scenarios_by_key[key] for key in allowed_scenarios],
-        "events": events,
-    }
-
-
-@app.on_event("startup")
-def startup() -> None:
-    global _scheduler
-    bootstrap_forecast_v2_settings(db_path(), forecast_config_path())
-    if periodic_refresh_enabled():
-        _scheduler = BackgroundScheduler(timezone="UTC")
-        _scheduler.add_job(run_refresh_job, "interval", minutes=periodic_refresh_minutes())
-        _scheduler.start()
-
-
-@app.on_event("shutdown")
-def shutdown() -> None:
-    global _scheduler
-    if _scheduler:
-        _scheduler.shutdown(wait=False)
-        _scheduler = None
-
-
 @app.get("/health")
 def health() -> dict:
     path = db_path()
     excluded_pair_links_count = get_metadata_value(path, "projection_excluded_pair_links_count")
     active_seed_id = get_metadata_value(path, "active_seed_id")
+    missing_tables = missing_ingest_analytics_tables(path, required_tables=REQUIRED_INGEST_ANALYTICS_TABLES)
+    schema_ready = len(missing_tables) == 0
     return {
         "ok": path.exists(),
         "db_path": str(path),
         "last_refresh_utc": get_last_refresh(path),
         "projection_excluded_pair_links_count": int(excluded_pair_links_count or "0"),
         "active_seed_id": active_seed_id,
+        "schema_ready": schema_ready,
+        "missing_tables": missing_tables,
+        "setup_hint": None if schema_ready else INGEST_SETUP_HINT,
         "server_time_utc": datetime.now(UTC).isoformat(),
     }
 
@@ -481,6 +386,7 @@ def net_worth(
     to_date: str | None = Query(default=None, alias="to"),
     interval: str = Query(default="daily"),
 ) -> dict:
+    _require_ingest_analytics_schema(NET_WORTH_TABLES)
     if interval != "daily":
         raise HTTPException(status_code=400, detail="Only interval=daily is currently supported")
     points = read_net_worth(db_path(), from_date, to_date)
@@ -493,6 +399,7 @@ def spending(
     to_month: str | None = Query(default=None, alias="to"),
     group_by: str = Query(default="category"),
 ) -> dict:
+    _require_ingest_analytics_schema(SPENDING_TABLES)
     try:
         points = read_spending(db_path(), from_month, to_month, group_by=group_by)
     except ValueError as exc:
@@ -505,6 +412,7 @@ def spending_drilldown(
     month: str = Query(...),
     top: int = Query(default=5, ge=1, le=20),
 ) -> dict:
+    _require_ingest_analytics_schema(SPENDING_DRILLDOWN_TABLES)
     categories = read_spending_drilldown(db_path(), month=month, top_n=top)
     return {
         "month": month,
@@ -526,6 +434,7 @@ def income(
     to_month: str | None = Query(default=None, alias="to"),
     group_by: str = Query(default="category"),
 ) -> dict:
+    _require_ingest_analytics_schema(INCOME_TABLES)
     try:
         points = read_income(db_path(), from_month, to_month, group_by=group_by)
     except ValueError as exc:
@@ -538,6 +447,7 @@ def income_drilldown(
     month: str = Query(...),
     top: int = Query(default=5, ge=1, le=20),
 ) -> dict:
+    _require_ingest_analytics_schema(INCOME_DRILLDOWN_TABLES)
     categories = read_income_drilldown(db_path(), month=month, top_n=top)
     return {
         "month": month,
@@ -558,12 +468,14 @@ def cashflow_monthly(
     from_month: str | None = Query(default=None, alias="from"),
     to_month: str | None = Query(default=None, alias="to"),
 ) -> dict:
+    _require_ingest_analytics_schema(CASHFLOW_TABLES)
     points = read_monthly_cashflow(db_path(), from_month=from_month, to_month=to_month)
     return {"points": [point.__dict__ for point in points]}
 
 
 @app.get("/budgets/current")
 def budgets_current(month: str | None = Query(default=None)) -> dict:
+    _require_ingest_analytics_schema(BUDGET_TABLES)
     target_month = month or latest_budget_month(db_path())
     if not target_month:
         return {"month": None, "items": []}
@@ -582,50 +494,313 @@ def budgets_recalculate() -> dict:
     }
 
 
-@app.get("/forecast/spending")
-def forecast_spending(months: int = Query(default=6, ge=1, le=24)) -> dict:
-    points = read_forecast(db_path(), months)
-    run = read_latest_forecast_run(db_path())
+@app.get("/budgets/spreadsheet")
+def budgets_spreadsheet(year: str = Query(...)) -> dict:
+    _require_ingest_analytics_schema(BUDGET_SPREADSHEET_TABLES)
+    if len(year) != 4 or not year.isdigit():
+        raise HTTPException(status_code=422, detail="year must be a 4-digit year string")
+
+    type_overrides = _resolve_category_type_overrides()
+    classifications = classify_categories(db_path(), 12, type_overrides)
+    actuals_points = read_annual_spending_actuals(db_path(), year)
+    overrides_list = read_budget_overrides(db_path(), year)
+    income_totals = read_annual_income_totals(db_path(), year)
+    income_by_category = read_annual_income_by_category(db_path(), year)
+    income_estimates = compute_income_estimates(db_path())
+
+    # Load budget config
+    savings_accounts: list[str] = read_budget_savings_accounts(db_path())
+    configured_fixed: list[str] = []
+    configured_budgets: dict[str, float] = {}
+    non_monthly_fixed_categories: list[str] = []
+    budget_cfg_path = budget_config_path()
+    if budget_cfg_path and budget_cfg_path.exists():
+        cfg = json.loads(budget_cfg_path.read_text())
+        configured_fixed = cfg.get("fixed_categories", [])
+        configured_budgets = cfg.get("budgets_cad", {})
+        non_monthly_fixed_categories = cfg.get("non_monthly_fixed_categories", [])
+
+    # Build months list Jan-Dec for the year
+    months = [f"{year}-{m:02d}" for m in range(1, 13)]
+
+    # Build actuals index: category -> month -> amount
+    actuals_index: dict[str, dict[str, float]] = {}
+    for pt in actuals_points:
+        cat_map = actuals_index.setdefault(pt.category, {})
+        cat_map[pt.month] = pt.amount_cad
+
+    # Build overrides index: category -> month -> amount
+    overrides_index: dict[str, dict[str, float]] = {}
+    for ov in overrides_list:
+        cat_map = overrides_index.setdefault(ov.category, {})
+        cat_map[ov.month] = ov.amount_cad
+
+    categories_out = []
+    seen_categories: set[str] = set()
+    for cl in classifications:
+        seen_categories.add(cl.category)
+        actuals = actuals_index.get(cl.category, {})
+        overrides = overrides_index.get(cl.category, {})
+        budgets = {m: overrides.get(m, cl.recommended_cad) for m in months}
+        categories_out.append({
+            "category": cl.category,
+            "category_type": cl.category_type,
+            "cv": cl.cv,
+            "recommended_cad": cl.recommended_cad,
+            "actuals": actuals,
+            "budgets": budgets,
+            "overrides": overrides,
+        })
+
+    # Inject configured categories that have no spending history
+    all_configured = set(configured_fixed) | set(non_monthly_fixed_categories) | set(configured_budgets.keys())
+    for cat_name in sorted(all_configured - seen_categories - set(savings_accounts)):
+        recommended = configured_budgets.get(cat_name, 0.0)
+        cat_type = type_overrides.get(cat_name, "discretionary")
+        overrides = overrides_index.get(cat_name, {})
+        budgets = {m: overrides.get(m, recommended) for m in months}
+        categories_out.append({
+            "category": cat_name,
+            "category_type": cat_type,
+            "cv": 0.0,
+            "recommended_cad": recommended,
+            "actuals": actuals_index.get(cat_name, {}),
+            "budgets": budgets,
+            "overrides": overrides,
+        })
+
+    # Filter out hidden categories (savings use their own add/remove flow)
+    hidden = read_hidden_categories(db_path())
+    if hidden:
+        categories_out = [c for c in categories_out if c["category"] not in hidden]
+
+    # Append savings accounts from DB
+    for scat in savings_accounts:
+        overrides = overrides_index.get(scat, {})
+        budgets = {m: overrides.get(m, 0.0) for m in months}
+        categories_out.append({
+            "category": scat,
+            "category_type": "savings",
+            "cv": 0.0,
+            "recommended_cad": 0.0,
+            "actuals": {},
+            "budgets": budgets,
+            "overrides": overrides,
+        })
+
+    # Build income budgets per month: override > estimate
+    income_budgets_by_month: dict[str, dict[str, float]] = {}
+    all_income_cats = set(income_estimates.keys())
+    for month_cats in income_by_category.values():
+        all_income_cats.update(month_cats.keys())
+    for month in months:
+        month_income_budgets: dict[str, float] = {}
+        for icat in sorted(all_income_cats):
+            override_val = overrides_index.get(icat, {}).get(month)
+            if override_val is not None:
+                month_income_budgets[icat] = override_val
+            elif icat in income_estimates:
+                month_income_budgets[icat] = round(income_estimates[icat], 2)
+        income_budgets_by_month[month] = month_income_budgets
+
+    # Compute summary per month (with unallocated using budgeted income)
+    summary_by_month: dict[str, dict] = {}
+    for month in months:
+        fixed_cad = sum(
+            cat["budgets"].get(month, 0.0)
+            for cat in categories_out
+            if cat["category_type"] == "fixed"
+        )
+        non_monthly_fixed_cad = sum(
+            cat["budgets"].get(month, 0.0)
+            for cat in categories_out
+            if cat["category_type"] == "non_monthly_fixed"
+        )
+        discretionary_cad = sum(
+            cat["budgets"].get(month, 0.0)
+            for cat in categories_out
+            if cat["category_type"] == "discretionary"
+        )
+        savings_budget_cad = sum(
+            cat["budgets"].get(month, 0.0)
+            for cat in categories_out
+            if cat["category_type"] == "savings"
+        )
+        budgeted_income_cad = sum(income_budgets_by_month.get(month, {}).values())
+        actual_income_cad = income_totals.get(month, 0.0)
+        unallocated_cad = budgeted_income_cad - fixed_cad - non_monthly_fixed_cad - savings_budget_cad - discretionary_cad
+        savings_rate = (savings_budget_cad / budgeted_income_cad) if budgeted_income_cad > 0 else None
+        summary_by_month[month] = {
+            "fixed_cad": round(fixed_cad, 2),
+            "non_monthly_fixed_cad": round(non_monthly_fixed_cad, 2),
+            "discretionary_cad": round(discretionary_cad, 2),
+            "savings_cad": round(savings_budget_cad, 2),
+            "savings_rate": round(savings_rate, 4) if savings_rate is not None else None,
+            "unallocated_cad": round(unallocated_cad, 2),
+        }
+
     return {
-        "points": [point.__dict__ for point in points],
-        "assumptions": run["assumptions"] if run else None,
-        "model_version": run["model_version"] if run else None,
-        "generated_at": run["generated_at"] if run else None,
+        "year": year,
+        "months": months,
+        "categories": categories_out,
+        "income_by_month": income_totals,
+        "income_categories_by_month": income_by_category,
+        "income_budgets_by_month": income_budgets_by_month,
+        "income_estimates": {cat: round(amt, 2) for cat, amt in income_estimates.items()},
+        "summary_by_month": summary_by_month,
     }
 
 
-@app.get("/forecast/v2/settings")
-def forecast_v2_settings() -> dict:
-    bootstrap_forecast_v2_settings(db_path(), forecast_config_path())
-    settings = read_forecast_v2_settings(db_path())
-    return {"settings": _settings_to_dict(settings)}
+@app.put("/budgets/overrides/{month}/{category}")
+def put_budget_override(month: str, category: str, payload: dict = Body(...)) -> dict:
+    _validate_month_key(month)
+    amount_cad = payload.get("amount_cad")
+    if not isinstance(amount_cad, (int, float)):
+        raise HTTPException(status_code=422, detail="amount_cad must be numeric")
+    override = upsert_budget_override(db_path(), month, category, float(amount_cad))
+    return {"override": override.__dict__}
 
 
-@app.put("/forecast/v2/settings")
-def forecast_v2_update_settings(payload: dict = Body(...)) -> dict:
-    bootstrap_forecast_v2_settings(db_path(), forecast_config_path())
-    validated = _validate_forecast_settings_payload(payload)
-    saved = write_forecast_v2_settings(db_path(), **validated)
-    return {"settings": _settings_to_dict(saved)}
+@app.delete("/budgets/overrides/{month}/{category}")
+def delete_budget_override_endpoint(month: str, category: str) -> dict:
+    deleted = delete_budget_override(db_path(), month, category)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Override not found")
+    return {"ok": True}
 
 
-@app.get("/forecast/v2/projection")
-def forecast_v2_projection(
-    scenario: str = Query(default="base"),
-    months: int | None = Query(default=None, ge=1, le=24),
-) -> dict:
-    bootstrap_forecast_v2_settings(db_path(), forecast_config_path())
+@app.get("/budgets/classifications")
+def budgets_classifications(lookback_months: int = Query(default=12, ge=1, le=36)) -> dict:
+    _require_ingest_analytics_schema(BUDGET_SPREADSHEET_TABLES)
+    type_overrides = _resolve_category_type_overrides()
+    classifications = classify_categories(db_path(), lookback_months, type_overrides)
+    return {"categories": [c.__dict__ for c in classifications]}
+
+
+@app.get("/budgets/savings-accounts")
+def budgets_savings_accounts() -> dict:
+    selected = read_budget_savings_accounts(db_path())
+    available = read_all_asset_accounts(db_path())
+    return {"selected": selected, "available": available}
+
+
+@app.post("/budgets/savings-accounts")
+def budgets_add_savings_account(body: dict = Body(...)) -> dict:
+    account = body.get("account", "")
+    if not account:
+        raise HTTPException(status_code=400, detail="account is required")
+    add_budget_savings_account(db_path(), account)
+    return {"ok": True}
+
+
+@app.delete("/budgets/savings-accounts/{account:path}")
+def budgets_remove_savings_account(account: str) -> dict:
+    removed = remove_budget_savings_account(db_path(), account)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return {"ok": True}
+
+
+@app.put("/budgets/hidden-categories/{category:path}")
+def budgets_hide_category(category: str) -> dict:
+    newly_hidden = hide_budget_category(db_path(), category)
+    return {"ok": True, "newly_hidden": newly_hidden}
+
+
+@app.delete("/budgets/hidden-categories/{category:path}")
+def budgets_unhide_category(category: str) -> dict:
+    removed = unhide_budget_category(db_path(), category)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Category not found in hidden list")
+    return {"ok": True}
+
+
+@app.get("/budgets/category-types")
+def budgets_category_types() -> dict:
+    _require_ingest_analytics_schema(BUDGET_SPREADSHEET_TABLES)
+    type_overrides = _resolve_category_type_overrides()
+    db_overrides = read_category_type_overrides(db_path())
+    config_types: dict[str, str] = {}
+    path = budget_config_path()
+    if path and path.exists():
+        cfg = json.loads(path.read_text())
+        for cat in cfg.get("fixed_categories", []):
+            config_types[cat] = "fixed"
+        for cat in cfg.get("non_monthly_fixed_categories", []):
+            config_types[cat] = "non_monthly_fixed"
+    classifications = classify_categories(db_path(), 12, type_overrides)
+    hidden = read_hidden_categories(db_path())
+
+    categories = []
+    for cl in classifications:
+        if cl.category in db_overrides:
+            source = "user"
+        elif cl.category in config_types:
+            source = "config"
+        else:
+            source = "auto"
+        categories.append({
+            "category": cl.category,
+            "category_type": cl.category_type,
+            "cv": round(cl.cv, 4),
+            "mean_cad": round(cl.mean_cad, 2),
+            "source": source,
+            "hidden": cl.category in hidden,
+        })
+
+    categories.sort(key=lambda c: (c["cv"], -c["mean_cad"]))
+    return {"categories": categories}
+
+
+VALID_CATEGORY_TYPES = {"fixed", "non_monthly_fixed", "discretionary"}
+
+
+@app.put("/budgets/category-types/{category:path}")
+def budgets_set_category_type(category: str, payload: dict = Body(...)) -> dict:
+    category_type = payload.get("category_type")
+    if not isinstance(category_type, str) or category_type not in VALID_CATEGORY_TYPES:
+        raise HTTPException(status_code=422, detail="category_type must be one of: fixed, non_monthly_fixed, discretionary")
+    set_category_type_override(db_path(), category, category_type)
+    return {"ok": True, "category": category, "category_type": category_type}
+
+
+@app.get("/budgets/category-sources")
+def budgets_category_sources() -> dict:
+    sources: dict[str, str] = {}
+    path = budget_config_path()
+    if path and path.exists():
+        cfg = json.loads(path.read_text())
+        for rule_list in ("expense_rules", "income_rules", "liability_payment_rules"):
+            for rule in cfg.get(rule_list, []):
+                cat = rule.get("category")
+                regex = rule.get("account_regex")
+                if cat and regex and cat not in sources:
+                    sources[cat] = regex
+
+    # Fill in fallback patterns for categories not covered by rules
+    db = db_path()
     try:
-        projection = build_forecast_v2_projection(db_path(), scenario_key=scenario, months=months)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _projection_to_dict(projection)
+        conn = sqlite3.connect(str(db))
+        try:
+            for table, prefix in [("spending_monthly", "Expenses"), ("income_monthly", "Income")]:
+                try:
+                    rows = conn.execute(f"SELECT DISTINCT category FROM {table}").fetchall()
+                    for (cat,) in rows:
+                        if cat not in sources:
+                            sources[cat] = f"{prefix}:{cat}"
+                except sqlite3.OperationalError:
+                    pass
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+    return {"sources": sources}
 
 
-@app.get("/forecast/v2/projection/compare")
-def forecast_v2_projection_compare(
-    months: int | None = Query(default=None, ge=1, le=24),
-) -> dict:
-    bootstrap_forecast_v2_settings(db_path(), forecast_config_path())
-    compare = build_forecast_v2_compare(db_path(), months=months)
-    return _compare_to_dict(compare)
+@app.delete("/budgets/category-types/{category:path}")
+def budgets_remove_category_type(category: str) -> dict:
+    removed = remove_category_type_override(db_path(), category)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Override not found")
+    return {"ok": True}

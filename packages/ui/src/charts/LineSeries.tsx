@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { LayoutChangeEvent, Platform, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import Svg, { Circle, Line, Path } from "react-native-svg";
 import { lightTheme } from "../theme/tokens";
 import { DashboardTheme } from "../theme/types";
@@ -49,6 +49,7 @@ function eventLocationX(event: unknown): number | null {
 export function LineSeries(props: LineSeriesProps) {
   const [width, setWidth] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
   const window = useWindowDimensions();
   const theme = props.theme ?? lightTheme;
   const height = props.height ?? 180;
@@ -176,6 +177,33 @@ export function LineSeries(props: LineSeriesProps) {
     };
   }
 
+  const keyboardHandlers =
+    Platform.OS === "web"
+      ? {
+          onKeyDown: (event: unknown) => {
+            if (props.points.length === 0) {
+              return;
+            }
+            const native = event as { key?: string; preventDefault?: () => void };
+            const current = hoverIndex ?? keyboardIndex ?? 0;
+            if (native.key === "ArrowLeft" || native.key === "ArrowDown") {
+              native.preventDefault?.();
+              const next = clamp(current - 1, 0, props.points.length - 1);
+              setKeyboardIndex(next);
+              props.onHoverPoint?.(props.points[next]);
+            } else if (native.key === "ArrowRight" || native.key === "ArrowUp") {
+              native.preventDefault?.();
+              const next = clamp(current + 1, 0, props.points.length - 1);
+              setKeyboardIndex(next);
+              props.onHoverPoint?.(props.points[next]);
+            } else if (native.key === "Enter" || native.key === " ") {
+              native.preventDefault?.();
+              props.onSelectPoint?.(props.points[current]);
+            }
+          },
+        }
+      : {};
+
   if (props.points.length === 0) {
     return (
       <View
@@ -194,7 +222,7 @@ export function LineSeries(props: LineSeriesProps) {
     );
   }
 
-  const activeIndex = hoverIndex;
+  const activeIndex = hoverIndex ?? keyboardIndex;
   const activeCoord = chart && activeIndex !== null ? chart.coords[activeIndex] : null;
   const activeLabel =
     activeIndex !== null
@@ -263,7 +291,21 @@ export function LineSeries(props: LineSeriesProps) {
         </View>
       ) : null}
 
-      <View style={StyleSheet.absoluteFill} pointerEvents="box-only" {...(overlayHandlers as object)} />
+      <Pressable
+        accessibilityRole="adjustable"
+        accessibilityLabel="Line chart"
+        focusable
+        style={StyleSheet.absoluteFill}
+        pointerEvents="box-only"
+        onFocus={() => {
+          if (keyboardIndex === null && props.points.length > 0) {
+            setKeyboardIndex(0);
+            props.onHoverPoint?.(props.points[0]);
+          }
+        }}
+        {...(overlayHandlers as object)}
+        {...(keyboardHandlers as object)}
+      />
     </View>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { LayoutChangeEvent, Platform, Text, View, useWindowDimensions } from "react-native";
+import { LayoutChangeEvent, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
 import { lightTheme } from "../theme/tokens";
 import { DashboardTheme } from "../theme/types";
@@ -93,6 +93,7 @@ function isAngleInSlice(angle: number, startAngle: number, endAngle: number): bo
 export function PieSeries(props: PieSeriesProps) {
   const [width, setWidth] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
   const window = useWindowDimensions();
   const theme = props.theme ?? lightTheme;
   const targetSize = props.size ?? 260;
@@ -136,6 +137,7 @@ export function PieSeries(props: PieSeriesProps) {
     const index = props.points.findIndex((point) => point.x === props.selectedX);
     return index >= 0 ? index : null;
   }, [props.points, props.selectedX]);
+  const selectableIndexes = useMemo(() => slices.map((slice) => slice.index), [slices]);
 
   useEffect(() => {
     if (!props.onHoverPoint) {
@@ -184,7 +186,27 @@ export function PieSeries(props: PieSeriesProps) {
     if (index === null || !props.onSelectPoint) {
       return;
     }
+    setKeyboardIndex(index);
     props.onSelectPoint(props.points[index]);
+  }
+
+  function moveKeyboard(delta: number) {
+    if (selectableIndexes.length === 0) {
+      return;
+    }
+    const current = keyboardIndex ?? selectedIndex ?? selectableIndexes[0] ?? null;
+    if (current === null) {
+      return;
+    }
+    const currentPos = selectableIndexes.findIndex((index) => index === current);
+    const safeCurrentPos = currentPos >= 0 ? currentPos : 0;
+    const nextPos = (safeCurrentPos + delta + selectableIndexes.length) % selectableIndexes.length;
+    const nextIndex = selectableIndexes[nextPos];
+    if (nextIndex === undefined) {
+      return;
+    }
+    setKeyboardIndex(nextIndex);
+    props.onHoverPoint?.(props.points[nextIndex] ?? null);
   }
 
   const overlayHandlers: Record<string, unknown> = {
@@ -216,6 +238,25 @@ export function PieSeries(props: PieSeriesProps) {
     };
   }
 
+  const keyboardHandlers =
+    Platform.OS === "web"
+      ? {
+          onKeyDown: (event: unknown) => {
+            const native = event as { key?: string; preventDefault?: () => void };
+            if (native.key === "ArrowLeft" || native.key === "ArrowDown") {
+              native.preventDefault?.();
+              moveKeyboard(-1);
+            } else if (native.key === "ArrowRight" || native.key === "ArrowUp") {
+              native.preventDefault?.();
+              moveKeyboard(1);
+            } else if (native.key === "Enter" || native.key === " ") {
+              native.preventDefault?.();
+              selectByIndex(keyboardIndex ?? selectedIndex);
+            }
+          },
+        }
+      : {};
+
   if (slices.length === 0) {
     return (
       <View
@@ -235,7 +276,7 @@ export function PieSeries(props: PieSeriesProps) {
     );
   }
 
-  const activeIndex = hoverIndex ?? selectedIndex;
+  const activeIndex = hoverIndex ?? keyboardIndex ?? selectedIndex;
   const activePoint = activeIndex !== null ? props.points[activeIndex] ?? null : null;
   const activeLabel =
     activePoint && activeIndex !== null
@@ -309,7 +350,10 @@ export function PieSeries(props: PieSeriesProps) {
         </View>
       ) : null}
 
-      <View
+      <Pressable
+        accessibilityRole="adjustable"
+        accessibilityLabel="Pie chart"
+        focusable
         style={{
           position: "absolute",
           top: 0,
@@ -318,7 +362,17 @@ export function PieSeries(props: PieSeriesProps) {
           height: chartSize,
         }}
         pointerEvents="box-only"
+        onFocus={() => {
+          if (keyboardIndex === null) {
+            const fallback = selectedIndex ?? selectableIndexes[0] ?? null;
+            if (fallback !== null) {
+              setKeyboardIndex(fallback);
+              props.onHoverPoint?.(props.points[fallback] ?? null);
+            }
+          }
+        }}
         {...(overlayHandlers as object)}
+        {...(keyboardHandlers as object)}
       />
     </View>
   );

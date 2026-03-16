@@ -1,10 +1,26 @@
 {
   "base_currency": "CAD",
   "months_for_report": 6,
+  "fixed_categories": [
+    "Mortgage",
+    "Daycare",
+    "Internet",
+    "Utilities",
+    "Car Loan",
+    "Taxes"
+  ],
+  "non_monthly_fixed_categories": [
+    "Insurance"
+  ],
   "budgets_cad": {
-    "Groceries": 900.0,
-    "Rent": 2000.0,
+    "Mortgage": 2000.0,
+    "Daycare": 1800.0,
+    "Internet": 100.0,
     "Utilities": 300.0,
+    "Car Loan": 500.0,
+    "Insurance": 400.0,
+    "Taxes": 500.0,
+    "Groceries": 900.0,
     "Transport": 400.0,
     "Dining": 300.0,
     "Entertainment": 250.0,
@@ -12,16 +28,25 @@
     "Other": 500.0
   },
   "expense_rules": [
-    { "category": "Groceries", "account_regex": "^Expenses:Groceries" },
-    { "category": "Rent", "account_regex": "^Expenses:Rent" },
-    { "category": "Utilities", "account_regex": "^Expenses:Utilities" },
-    { "category": "Transport", "account_regex": "^Expenses:Transport" },
-    { "category": "Dining", "account_regex": "^Expenses:Dining" },
+    { "category": "Mortgage",    "account_regex": "^Expenses:Mortgage" },
+    { "category": "Daycare",     "account_regex": "^Expenses:Daycare" },
+    { "category": "Internet",    "account_regex": "^Expenses:Internet" },
+    { "category": "Utilities",   "account_regex": "^Expenses:Utilities" },
+    { "category": "Car Loan",    "account_regex": "^Expenses:Car:Loan" },
+    { "category": "Insurance",   "account_regex": "^Expenses:Insurance" },
+    { "category": "Taxes",       "account_regex": "^Expenses:Taxes" },
+    { "category": "Groceries",   "account_regex": "^Expenses:Groceries" },
+    { "category": "Transport",   "account_regex": "^Expenses:Transport" },
+    { "category": "Dining",      "account_regex": "^Expenses:Dining" },
     { "category": "Entertainment", "account_regex": "^Expenses:Entertainment" },
-    { "category": "Medical", "account_regex": "^Expenses:Medical" }
+    { "category": "Medical",     "account_regex": "^Expenses:Medical" }
   ],
   "income_rules": [
-    { "category": "Salary", "account_regex": "^Income:Salary" },
+    { "category": "Salary",      "account_regex": "^Income:Salary" },
     { "category": "OtherIncome", "account_regex": "^Income:" }
+  ],
+  "liability_payment_rules": [
+    { "category": "Mortgage",  "account_regex": "^Liabilities:Mortgage" },
+    { "category": "Car Loan",  "account_regex": "^Liabilities:Car-Loan" }
   ]
 }

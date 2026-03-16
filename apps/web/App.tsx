@@ -6,6 +6,13 @@ import { SourceSans3_400Regular, SourceSans3_600SemiBold } from "@expo-google-fo
 import { Dashboard } from "@beancount/ui";
 
 function resolveApiBaseUrl(): string {
+  if (typeof window !== "undefined") {
+    const queryValue = new URLSearchParams(window.location.search).get("apiBaseUrl");
+    if (typeof queryValue === "string" && queryValue.trim().length > 0) {
+      return queryValue.trim();
+    }
+  }
+
   const envValue = (
     globalThis as {
       process?: { env?: Record<string, string | undefined> };
@@ -34,5 +41,13 @@ export default function App() {
     );
   }
 
-  return <Dashboard apiBaseUrl={resolveApiBaseUrl()} refreshMs={5000} />;
+  return (
+    <Dashboard
+      apiBaseUrl={resolveApiBaseUrl()}
+      refreshMs={5000}
+      defaultTab="overview"
+      defaultTimeRange="6M"
+      density="compact"
+    />
+  );
 }

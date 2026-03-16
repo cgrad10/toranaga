@@ -78,11 +78,41 @@ curl http://localhost:8000/v1/seeds
 npm run test
 ```
 
+CI-equivalent local gate:
+
+```bash
+npm run test:ci
+```
+
 Or per service:
 
 ```bash
 npm run test:api
 npm run test:ingest
+```
+
+E2E user-flow suite (BDD Gherkin):
+
+```bash
+npm run setup:e2e
+npm run test:e2e
+```
+
+Scoped E2E runs:
+
+```bash
+npm run test:e2e:api
+npm run test:e2e:web
+```
+
+CI report artifacts:
+- `reports/ci-test-report.md`: executed user flows, coverage %, and missing coverage details.
+- `reports/ci-test-report.json`: machine-readable version of the same report.
+
+Run the full suite and generate the report locally in one command:
+
+```bash
+npm run test:full:report
 ```
 
 ## Troubleshooting
@@ -93,6 +123,21 @@ npm run test:ingest
   - Upgrade Node, then re-run `npm run setup`.
 - Missing venv / deps / node_modules
   - Re-run `npm run setup`.
+- API returns `503` with code `INGEST_SCHEMA_NOT_READY`
+  - Check: `curl http://localhost:8000/health` and confirm `schema_ready`.
+  - Quick sample-ledger unblock:
+    - `export BEANCOUNT_LEDGER_ENTRY=$(pwd)/examples/seed-ledger/main.beancount`
+    - `export BEANCOUNT_BUDGET_CONFIG=$(pwd)/config/defaults/budget.json`
+    - `cd services/ingest && .venv/bin/python -m ingest.cli init-db`
+    - `cd services/ingest && .venv/bin/python -m ingest.cli refresh`
+  - Custom-ledger unblock:
+    - `export BEANCOUNT_LEDGER_ENTRY=/abs/path/to/ledger/main.beancount`
+    - `export BEANCOUNT_BUDGET_CONFIG=$(pwd)/config/defaults/budget.json`
+    - `cd services/ingest && .venv/bin/python -m ingest.cli init-db`
+    - `cd services/ingest && .venv/bin/python -m ingest.cli refresh`
+  - Re-check:
+    - `curl http://localhost:8000/health`
+    - `curl http://localhost:8000/net-worth`
 
 ## Current status
 

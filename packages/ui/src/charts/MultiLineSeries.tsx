@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { LayoutChangeEvent, Platform, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import Svg, { Circle, Line, Path } from "react-native-svg";
 import { lightTheme } from "../theme/tokens";
 import { DashboardTheme } from "../theme/types";
@@ -22,6 +22,8 @@ type MultiLineSeriesProps = {
   theme?: DashboardTheme;
   emptyText?: string;
   onHoverMonth?: (month: string | null) => void;
+  onSelectMonth?: (month: string) => void;
+  selectedMonth?: string | null;
   valueFormatter?: (value: number) => string;
 };
 
@@ -53,6 +55,7 @@ function eventLocationX(event: unknown): number | null {
 export function MultiLineSeries(props: MultiLineSeriesProps) {
   const [width, setWidth] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
   const window = useWindowDimensions();
   const theme = props.theme ?? lightTheme;
   const height = props.height ?? 220;
@@ -128,7 +131,11 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
     };
   }, [chartWidth, height, props.series, theme.colors.accentPrimary]);
 
-  const activeMonth = chart && hoverIndex !== null ? chart.months[hoverIndex] ?? null : null;
+  const selectedMonthIndex =
+    chart && props.selectedMonth ? chart.months.findIndex((month) => month === props.selectedMonth) : -1;
+  const resolvedSelectedMonthIndex = selectedMonthIndex >= 0 ? selectedMonthIndex : null;
+  const activeIndex = hoverIndex ?? keyboardIndex ?? resolvedSelectedMonthIndex;
+  const activeMonth = chart && activeIndex !== null ? chart.months[activeIndex] ?? null : null;
   const activeRows = useMemo(() => {
     if (!activeMonth) return [];
     return props.series
@@ -170,6 +177,17 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
     props.onHoverMonth?.(chart.months[index] ?? null);
   }
 
+  function selectIndex(index: number | null) {
+    if (index === null || !chart) {
+      return;
+    }
+    const month = chart.months[index];
+    if (!month) {
+      return;
+    }
+    props.onSelectMonth?.(month);
+  }
+
   function clearHover() {
     setHoverIndex(null);
     props.onHoverMonth?.(null);
@@ -186,7 +204,10 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
       const x = eventLocationX(event);
       if (x !== null) updateHover(x);
     },
-    onResponderRelease: clearHover,
+    onResponderRelease: () => {
+      selectIndex(hoverIndex);
+      clearHover();
+    },
     onResponderTerminate: clearHover,
   };
 
@@ -196,7 +217,40 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
       if (x !== null) updateHover(x);
     };
     overlayHandlers.onMouseLeave = clearHover;
+    overlayHandlers.onClick = () => {
+      selectIndex(hoverIndex);
+    };
   }
+
+  const keyboardHandlers =
+    Platform.OS === "web"
+      ? {
+          onKeyDown: (event: unknown) => {
+            if (!chart || chart.months.length === 0) {
+              return;
+            }
+            const native = event as { key?: string; preventDefault?: () => void };
+            const current = hoverIndex ?? keyboardIndex ?? resolvedSelectedMonthIndex ?? 0;
+            if (native.key === "ArrowLeft" || native.key === "ArrowDown") {
+              native.preventDefault?.();
+              const next = clamp(current - 1, 0, chart.months.length - 1);
+              setKeyboardIndex(next);
+              props.onHoverMonth?.(chart.months[next] ?? null);
+            } else if (native.key === "ArrowRight" || native.key === "ArrowUp") {
+              native.preventDefault?.();
+              const next = clamp(current + 1, 0, chart.months.length - 1);
+              setKeyboardIndex(next);
+              props.onHoverMonth?.(chart.months[next] ?? null);
+            } else if (native.key === "Enter" || native.key === " ") {
+              native.preventDefault?.();
+              const month = chart.months[current];
+              if (month) {
+                props.onSelectMonth?.(month);
+              }
+            }
+          },
+        }
+      : {};
 
   const emptyText = props.emptyText ?? "No data";
   if (props.series.length === 0 || !chart) {
@@ -218,8 +272,8 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
   }
 
   const activeCoordX =
-    chart && hoverIndex !== null && chart.coordsBySeries[0]?.points[hoverIndex]
-      ? chart.coordsBySeries[0].points[hoverIndex].x
+    chart && activeIndex !== null && chart.coordsBySeries[0]?.points[activeIndex]
+      ? chart.coordsBySeries[0].points[activeIndex].x
       : null;
 
   return (
@@ -262,9 +316,9 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
             strokeWidth="1"
           />
         ) : null}
-        {hoverIndex !== null
+        {activeIndex !== null
           ? chart.coordsBySeries.map((seriesCoords, seriesIndex) => {
-              const coord = seriesCoords.points[hoverIndex];
+              const coord = seriesCoords.points[activeIndex];
               if (!coord) return null;
               return (
                 <Circle
@@ -305,7 +359,23 @@ export function MultiLineSeries(props: MultiLineSeriesProps) {
         </View>
       ) : null}
 
-      <View style={StyleSheet.absoluteFill} pointerEvents="box-only" {...(overlayHandlers as object)} />
+      <Pressable
+        accessibilityRole="adjustable"
+        accessibilityLabel="Multi-line chart"
+        focusable
+        style={StyleSheet.absoluteFill}
+        pointerEvents="box-only"
+        onFocus={() => {
+          if (!chart || chart.months.length === 0) {
+            return;
+          }
+          const fallback = resolvedSelectedMonthIndex ?? 0;
+          setKeyboardIndex(fallback);
+          props.onHoverMonth?.(chart.months[fallback] ?? null);
+        }}
+        {...(overlayHandlers as object)}
+        {...(keyboardHandlers as object)}
+      />
     </View>
   );
 }

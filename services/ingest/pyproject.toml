@@ -8,12 +8,13 @@ version = "0.1.0"
 description = "Ingest Beancount ledger snapshots into local SQLite"
 requires-python = ">=3.11"
 dependencies = [
-  "beancount>=2.3.6"
+  "beancount>=2.3.6,<3"
 ]
 
 [project.optional-dependencies]
 dev = [
-  "pytest>=8.3.0"
+  "pytest>=8.3.0",
+  "pytest-cov>=5.0.0"
 ]
 
 [project.scripts]
@@ -22,3 +23,20 @@ beancount-ingest = "ingest.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["ingest*"]
+
+[tool.pytest.ini_options]
+addopts = "-q --strict-markers --maxfail=1"
+testpaths = ["tests"]
+filterwarnings = [
+  "error::DeprecationWarning",
+  "error::PendingDeprecationWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["ingest"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 75

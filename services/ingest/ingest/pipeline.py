@@ -42,7 +42,7 @@ def _load_rules(config: dict, key: str) -> list[Rule]:
     return out
 
 
-def _match_category(account: str, rules: list[Rule], fallback: str) -> str:
+def _match_category(account: str, rules: list[Rule], fallback: str | None) -> str | None:
     for rule in rules:
         if rule.pattern.search(account):
             return rule.category
@@ -402,6 +402,93 @@ def compute_income_postings(
     return postings
 
 
+def _default_liability_category(account: str) -> str:
+    if not account.startswith("Liabilities:"):
+        return "Other"
+    parts = account.split(":")
+    if len(parts) < 2 or not parts[1]:
+        return "Other"
+    base = parts[1].replace("-", " ").strip()
+    if not base:
+        return "Other"
+    return base
+
+
+def compute_liability_payments(
+    ledger_file: Path,
+    budget_config_file: Path,
+) -> tuple[dict[str, dict[str, Decimal]], list[str]]:
+    config = json.loads(budget_config_file.read_text())
+    liability_rules = _load_rules(config, "liability_payment_rules")
+    base_currency = config.get("base_currency", "CAD")
+
+    rows = run_query(
+        ledger_file,
+        "SELECT year, month, account, currency, number "
+        "WHERE account ~ '^Liabilities:' "
+        "ORDER BY year, month, date, account;",
+    )
+
+    monthly: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    seen: set[str] = set()
+
+    for row in parse_rows(rows):
+        year, month = int(row[0]), int(row[1])
+        account, ccy, amount = row[2], row[3], Decimal(row[4])
+        if ccy != base_currency:
+            continue
+        # Only positive amounts = debt payments (reducing liability)
+        if amount <= 0:
+            continue
+        key = _month_key(year, month)
+        seen.add(key)
+        category = _match_category(account, liability_rules, None)
+        if category is None:
+            continue
+        monthly[key][category] += amount
+
+    months = sorted(seen)
+    return monthly, months
+
+
+def compute_liability_payment_postings(
+    ledger_file: Path,
+    budget_config_file: Path,
+) -> list[tuple[str, str, str, str, str, Decimal]]:
+    config = json.loads(budget_config_file.read_text())
+    liability_rules = _load_rules(config, "liability_payment_rules")
+    base_currency = config.get("base_currency", "CAD")
+
+    rows = run_query(
+        ledger_file,
+        "SELECT year, month, date, account, payee, narration, currency, number "
+        "WHERE account ~ '^Liabilities:' "
+        "ORDER BY date, account;",
+    )
+
+    postings: list[tuple[str, str, str, str, str, Decimal]] = []
+    for row in parse_rows(rows):
+        year, month = int(row[0]), int(row[1])
+        posting_date = row[2]
+        account = row[3]
+        payee = row[4] if len(row) > 4 else ""
+        narration = row[5] if len(row) > 5 else ""
+        ccy = row[6] if len(row) > 6 else ""
+        amount = Decimal(row[7]) if len(row) > 7 else Decimal("0")
+        if ccy != base_currency:
+            continue
+        if amount <= 0:
+            continue
+
+        month_key = _month_key(year, month)
+        category = _match_category(account, liability_rules, None)
+        if category is None:
+            continue
+        postings.append((month_key, category, posting_date, payee, narration, amount))
+
+    return postings
+
+
 def compute_budget_suggestions(
     monthly_spending: dict[str, dict[str, Decimal]],
     months: list[str],
@@ -560,6 +647,21 @@ def refresh(
         budget_config_file,
         excluded_pair_links=excluded_pair_links,
     )
+    liability_monthly, liability_months = compute_liability_payments(
+        ledger_file,
+        budget_config_file,
+    )
+    liability_postings = compute_liability_payment_postings(
+        ledger_file,
+        budget_config_file,
+    )
+    # Merge liability payments into spending data
+    for month_key, cats in liability_monthly.items():
+        for category, amount in cats.items():
+            monthly_spending[month_key][category] += amount
+    months = sorted(set(months) | set(liability_months))
+    spending_postings.extend(liability_postings)
+
     income_postings = compute_income_postings(
         ledger_file,
         budget_config_file,

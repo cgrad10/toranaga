@@ -12,6 +12,10 @@ DEFAULT_FORECAST_CONFIG_CANDIDATES = (
     REPO_ROOT / "planning" / "config" / "forecast.json",
 )
 DEFAULT_REFRESH_CMD = [sys.executable, "-m", "ingest.cli", "refresh"]
+DEFAULT_BUDGET_CONFIG_CANDIDATES = (
+    REPO_ROOT / "config" / "defaults" / "budget.json",
+    REPO_ROOT / "planning" / "config" / "budget.json",
+)
 
 
 def _first_existing(candidates: tuple[Path, ...]) -> Path | None:
@@ -23,6 +27,13 @@ def _first_existing(candidates: tuple[Path, ...]) -> Path | None:
 
 def db_path() -> Path:
     return Path(os.environ.get("BEANCOUNT_APP_DB", str(DEFAULT_DB_PATH))).expanduser()
+
+
+def budget_config_path() -> Path | None:
+    configured = os.environ.get("BEANCOUNT_BUDGET_CONFIG", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return _first_existing(DEFAULT_BUDGET_CONFIG_CANDIDATES)
 
 
 def forecast_config_path() -> Path:

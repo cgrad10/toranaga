@@ -19,7 +19,13 @@
     "lint": "npm -ws run lint",
     "test:api": "./scripts/test_api.sh",
     "test:ingest": "./scripts/test_ingest.sh",
-    "test": "npm run test:api && npm run test:ingest"
+    "setup:e2e": "./scripts/setup_e2e.sh",
+    "test:e2e": "./scripts/test_e2e.sh -m e2e",
+    "test:e2e:api": "./scripts/test_e2e.sh -m api",
+    "test:e2e:web": "./scripts/test_e2e.sh -m web",
+    "test:full:report": "./scripts/test_full_report.sh",
+    "test": "npm run test:api && npm run test:ingest",
+    "test:ci": "npm run typecheck && npm run test"
   },
   "dependencies": {
     "typescript": "^5.6.3"
